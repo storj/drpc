@@ -550,6 +550,10 @@ func (m *Manager) manageStream(ctx context.Context, stream *drpcstream.Stream, c
 				m.terminate(err)
 			} else if busy {
 				m.log("BUSY", stream.String)
+				// record the cancel before closing the transport, so that the
+				// send it interrupts reports the context error rather than
+				// the closed transport.
+				stream.TryCancel(ctx.Err())
 				m.terminate(ctx.Err())
 			}
 			stream.Cancel(ctx.Err())

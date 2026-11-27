@@ -342,3 +342,26 @@ func TestCancelPooledAtFinish(t *testing.T) {
 		cancel()
 	}
 }
+
+func TestCancelDuringNewStream(t *testing.T) {
+	// cancel concurrently with NewStream, which mostly lands after the stream
+	// is created but before its invoke is written.
+	for i := 0; i < 300; i++ {
+		func() {
+			ctx := drpctest.NewTracker(t)
+			defer ctx.Close()
+
+			conn := createRawConnection(t, standardImpl, ctx)
+			defer func() { _ = conn.Close() }()
+
+			sctx, cancel := context.WithCancel(ctx)
+			go cancel()
+			stream, err := NewDRPCServiceClient(conn).Method4(sctx)
+			if err != nil {
+				assert.That(t, errors.Is(err, context.Canceled))
+			} else {
+				_ = stream.Close()
+			}
+		}()
+	}
+}

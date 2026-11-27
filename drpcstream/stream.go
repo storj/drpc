@@ -391,9 +391,18 @@ func (s *Stream) rawWriteLocked(kind drpcwire.Kind, data []byte) (err error) {
 	n := s.opts.SplitSize
 
 	for {
+		// read the send signal once: a cancel can set it at any time.
+		if err, ok := s.sigs.send.Get(); ok {
+			// a canceled stream reports io.EOF on send so that the caller
+			// receives to learn why, but before the invoke is written the
+			// caller has no stream to receive on, so report the cancel.
+			if kind == drpcwire.KindInvoke || kind == drpcwire.KindInvokeMetadata {
+				return s.checkCancelError(err)
+			}
+			return err
+		}
+
 		switch {
-		case s.sigs.send.IsSet():
-			return s.sigs.send.Err()
 		case s.sigs.term.IsSet():
 			return s.sigs.term.Err()
 		case s.sigs.stop.IsSet():

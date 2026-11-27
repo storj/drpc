@@ -452,17 +452,16 @@ func (s *Stream) rawFlushLocked() (err error) {
 
 func (s *Stream) checkRecvFlush() (err error) {
 	s.flush.Do(func() { err = s.RawFlush() })
-	if err != nil {
-		return err
+	if err == nil && s.opts.ManualFlush && !s.wr.Empty() {
+		err = s.RawFlush()
 	}
 
-	if s.opts.ManualFlush && !s.wr.Empty() {
-		if err := s.RawFlush(); err != nil {
-			return err
-		}
+	// once sending is over, as when the remote sent an error, nothing waits
+	// on the flush, so receive what the remote sent instead of failing.
+	if err != nil && s.sigs.send.IsSet() {
+		return nil
 	}
-
-	return nil
+	return err
 }
 
 // RawRecv returns the raw bytes received for a message.

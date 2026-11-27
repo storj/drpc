@@ -571,3 +571,23 @@ func TestStream_CancelNil(t *testing.T) {
 		})
 	}
 }
+
+func TestStream_RecvAfterRemoteErrorWithBufferedWrite(t *testing.T) {
+	ctx := drpctest.NewTracker(t)
+	defer ctx.Close()
+
+	var buf bytes.Buffer
+	st := New(ctx, 0, drpcwire.NewWriter(&buf, 1024))
+
+	// the write stays buffered, so the first receive has something to flush.
+	assert.NoError(t, st.RawWrite(drpcwire.KindMessage, []byte("unsent")))
+	assert.NoError(t, st.HandlePacket(drpcwire.Packet{
+		Data: drpcwire.MarshalError(errs.New("remote failure")),
+		ID:   drpcwire.ID{Message: 1},
+		Kind: drpcwire.KindError,
+	}))
+
+	_, err := st.RawRecv()
+	assert.Error(t, err)
+	assert.Equal(t, err.Error(), "remote failure")
+}

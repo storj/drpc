@@ -496,6 +496,16 @@ func (m *Manager) manageStream(ctx context.Context, stream *drpcstream.Stream, c
 	case <-ctx.Done():
 		m.log("CANCEL", stream.String)
 
+		// the stream context is closed when the stream finishes, which can
+		// happen while the finishing goroutine still holds the stream mutex.
+		// a cancel right after would then look busy and terminate the
+		// transport, so skip canceling a stream that is already finished.
+		if stream.IsFinished() {
+			<-m.sfin
+			m.sem.Recv()
+			return
+		}
+
 		// a client stream whose invoke is not fully written cannot be soft
 		// canceled: the remote has no stream for the cancel to go to and would
 		// wait for one forever. Invoked only ever goes from false to true, so

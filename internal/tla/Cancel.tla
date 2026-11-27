@@ -29,19 +29,29 @@
 (*     has released the previous stream's mutex.                           *)
 (*   - Writes go straight to the wire: no writer buffer or flush, and no   *)
 (*     invoke metadata.                                                    *)
-(*   - MsgRecv's pbuf Get and Done are one step, so pbuf.Close never waits *)
-(*     on a message being unmarshaled; that only delays terminate.         *)
 (*   - Grace expiry is a nondeterministic step, allowed any time the soft  *)
 (*     cancel is still pending.                                            *)
 (*   - The server stream's own locks are not modeled, and the server       *)
 (*     never cancels or closes the transport.                              *)
 (*   - A NewStream whose invoke write fails does not call Close.           *)
+(*   - The writer's buffer is not modeled. Every write and flush goes      *)
+(*     through one FIFO writer per manager, so a cancel or close reaches   *)
+(*     the wire after any invoke still buffered for the same stream, and   *)
+(*     Writer.Reset only runs once the previous stream finished.           *)
 (*                                                                         *)
 (* Constants toggle known fixes so the model can be checked against bugs   *)
 (* it should find:                                                         *)
-(*   FinishedGuard - manageStream skips canceling a finished stream        *)
-(*                   (598f067). FALSE violates CleanFinishKeepsTransport   *)
-(*                   and NoStartOnlyAfterAbort.                            *)
+(*   BusyRecordsCancel - a soft cancel that finds the stream busy records  *)
+(*                   the cancel before closing the transport. FALSE        *)
+(*                   violates CanceledReportsCtx: an interrupted send      *)
+(*                   reports the closed transport instead.                 *)
+(*   HoldCtx       - manageStream holds the stream context while it may   *)
+(*                   still close the transport. FALSE (with UsePool)       *)
+(*                   violates TakenConnStarts: a cancel racing the stream  *)
+(*                   finishing closes a transport the pool already reused. *)
+(*   FinishedGuard - without HoldCtx, manageStream skips canceling a       *)
+(*                   finished stream (598f067). FALSE violates             *)
+(*                   CleanFinishKeepsTransport and NoStartOnlyAfterAbort.  *)
 (*   CheckInvoked  - soft cancel only after the invoke is written          *)
 (*                   (69074e9). FALSE violates RemoteNeverStuck.           *)
 (*   TryCancelFix  - hard cancel uses TryCancel and terminates the         *)
@@ -79,7 +89,13 @@ CONSTANTS
     Grace,          \* SoftCancelGrace > 0
     MarshalFail,    \* Invoke's request can fail to marshal
     FinishedGuard, CheckInvoked, TryCancelFix, RecvAfterEOF,
-    InvokedCloseFix, CancelWriteBound
+    InvokedCloseFix, CancelWriteBound,
+    Timeouts,       \* every context is eventually canceled
+    UsePool,        \* calls go through a drpcpool.Pool of capacity 1
+    HoldCtx,        \* manageStream holds the stream context while canceling
+    ExtClose,       \* the conn is closed, or the server shuts down, once
+    Metadata,       \* calls may send invoke metadata before the invoke
+    BusyRecordsCancel \* a busy soft cancel records the cancel first
 
 Streams == 1..NS
 Errs == {"eof", "remote", "ctx", "tport", "closed"}
@@ -100,7 +116,7 @@ VARIABLES
     mu,         \* stream mutex: "none", "client", "closer", "reader"
     wlock,      \* write mutex: "none", "client", "closer", "mgr"
     rlock,      \* read mutex held by MsgRecv
-    pbuf,       \* packet buffer: "empty", "set", "closed"
+    pbuf,       \* packet buffer: "empty", "set", "held", "closed"
     pbErr,      \* error pbuf was closed with
     sendSig,    \* s.sigs.send: error returned by later writes
     invoked,    \* Stream.Invoked
@@ -133,9 +149,15 @@ VARIABLES
     c2s, s2c,
     \* outcomes
     cres,       \* per stream: "pending", "nostart", "ok" or an error
-    aborted,    \* per stream: canceled or closed before it finished, or its
-                \* request failed to marshal
-    smodeOf     \* per stream: server mode, "none" if never invoked
+    aborted,    \* per stream: why it was aborted before it finished: "none",
+                \* "ctx", "closer", "marshal", "ext", or "multi"
+    smodeOf,    \* per stream: server mode, "none" if never invoked
+    \* pool
+    pooled,     \* the conn is in the pool
+    mon,        \* stream whose monitorStream will Put the conn, 0 if none
+    taken,      \* per stream: its conn was taken from the pool
+    holdOf,     \* per stream: "none", "held" by HoldContext, "released"
+    ext         \* the transport was closed from outside the rpcs
 
 cvars == <<cpc, nxt, cur, cmode, cerr, rres, frame, msgn, clpc, ctxDone>>
 svars == <<mu, wlock, rlock, pbuf, pbErr, sendSig, invoked, sendClosed,
@@ -143,7 +165,8 @@ svars == <<mu, wlock, rlock, pbuf, pbErr, sendSig, invoked, sendClosed,
 mvars == <<mpc, rg, tport, rpc>>
 servars == <<scur, hpc, sterm, spbuf, spbErr, srecvClosed, ssendClosed, srdr>>
 ovars == <<cres, aborted, smodeOf>>
-vars == <<cvars, svars, mvars, servars, c2s, s2c, ovars>>
+pvars == <<pooled, mon, taken, holdOf, ext>>
+vars == <<cvars, svars, mvars, servars, c2s, s2c, ovars, pvars>>
 
 Init ==
     /\ cpc = "start" /\ nxt = 1 /\ cur = 0 /\ cmode = "invoke"
@@ -160,12 +183,15 @@ Init ==
     /\ srdr = "idle"
     /\ c2s = <<>> /\ s2c = <<>>
     /\ cres = [s \in Streams |-> "pending"]
-    /\ aborted = [s \in Streams |-> FALSE]
+    /\ aborted = [s \in Streams |-> "none"]
     /\ smodeOf = [s \in Streams |-> "none"]
+    /\ pooled = FALSE /\ mon = 0 /\ taken = [s \in Streams |-> FALSE]
+    /\ holdOf = [s \in Streams |-> "none"]
+    /\ ext = FALSE
 
 TypeOK ==
-    /\ cpc \in {"start", "marshal", "invLock", "invWrite", "msgLock", "msgFrame",
-                "csMu", "csLock", "csWrite", "recvLock", "recvGet",
+    /\ cpc \in {"start", "newstream", "put", "marshal", "metaLock", "metaWrite", "invLock", "invWrite", "msgLock", "msgFrame",
+                "csMu", "csLock", "csWrite", "recvLock", "recvGet", "recvHeld",
                 "recvDone", "closeMu", "closeLock", "closeWrite", "end"}
     /\ nxt \in 1..NS+1 /\ cur \in 0..NS
     /\ cmode \in {"invoke", "stream"}
@@ -173,7 +199,7 @@ TypeOK ==
     /\ clpc \in {"idle", "mu", "lock", "write", "done"}
     /\ mu \in {"none", "client", "closer", "reader"}
     /\ wlock \in {"none", "client", "closer", "mgr"}
-    /\ pbuf \in {"empty", "set", "closed"} /\ pbErr \in {"none"} \cup Errs
+    /\ pbuf \in {"empty", "set", "held", "closed"} /\ pbErr \in {"none"} \cup Errs
     /\ sendSig \in {"none"} \cup Errs
     /\ termBy \in {"none", "clean", "remote", "local", "manager"}
     /\ sfin \in 0..1
@@ -186,7 +212,9 @@ TypeOK ==
     /\ spbuf \in {"empty", "set", "closed"}
     /\ srdr \in {"idle", "putting", "stuck"}
     /\ Len(c2s) <= WireCap /\ Len(s2c) <= WireCap
-    /\ cres \in [Streams -> {"pending", "nostart", "ok", "marshal"} \cup Errs]
+    /\ cres \in [Streams -> {"pending", "nostart", "dialed", "ok", "marshal"}
+                           \cup Errs]
+    /\ mon \in 0..NS
 
 -----------------------------------------------------------------------------
 (* helpers *)
@@ -199,7 +227,10 @@ First(old, new) == IF old = "none" THEN new ELSE old
 \* Stream.terminate: signals are set once, so earlier errors win. The packet
 \* buffer is closed, dropping any message not yet received.
 NewBy(by) == IF term THEN termBy ELSE by
+\* pbuf.Close waits while MsgRecv holds a message it is unmarshaling, so the
+\* terminating step only happens once it is done.
 Term(sendErr, recvErr, by) ==
+    /\ pbuf /= "held"
     /\ term' = TRUE
     /\ termBy' = NewBy(by)
     /\ sendSig' = First(sendSig, sendErr)
@@ -223,9 +254,21 @@ SigErr == IF sendSig /= "none" THEN sendSig ELSE IF stop THEN "ctx" ELSE "none"
 \* A write that failed on the closed transport, after checkCancelError.
 WriteFail == IF cancelSig THEN "ctx" ELSE "tport"
 
-NextStream == IF nxt > NS THEN "end" ELSE "start"
+\* Through the pool, Invoke returns the conn to it once the call returns.
+NextStream == IF UsePool /\ cmode = "invoke" THEN "put"
+              ELSE IF nxt > NS THEN "end" ELSE "start"
+
+\* Without the pool, NewClientStream is called directly.
+StartPc == IF UsePool THEN "newstream" ELSE "start"
+
+\* With metadata, KindInvokeMetadata is written before the invoke.
+FirstWrites == IF Metadata THEN {"metaLock", "invLock"} ELSE {"invLock"}
 
 Result(r) == cres' = [cres EXCEPT ![cur] = r]
+
+\* Records why the current stream was aborted; "multi" for several causes.
+Abort(why) == [aborted EXCEPT ![cur] = IF @ \in {"none", why} THEN why
+                                       ELSE "multi"]
 
 \* A send failed with e. io.EOF means the remote ended the stream, so a
 \* stream-mode caller (gRPC style) and, with the fix, Invoke receive to get
@@ -244,7 +287,7 @@ NumMsgs == IF cmode = "invoke" THEN 1 ELSE Msgs
 (* client: starting a stream *)
 
 StartFail ==
-    /\ cpc = "start"
+    /\ cpc = StartPc
     /\ tport = "closed"
     /\ cres' = [cres EXCEPT ![nxt] = "nostart"]
     /\ nxt' = nxt + 1
@@ -253,14 +296,15 @@ StartFail ==
     /\ UNCHANGED <<svars, mvars, servars, c2s, s2c, aborted, smodeOf>>
 
 StartOK ==
-    /\ cpc = "start"
+    /\ cpc = StartPc
     /\ tport = "open"
     /\ mpc = "idle"
+    /\ (IF cur = 0 THEN TRUE ELSE holdOf[cur] /= "held")
     /\ rpc /= "holding"
     /\ \E m \in ClientModes :
         /\ cmode' = m
         /\ clpc' = IF Closer /\ m = "stream" THEN "idle" ELSE "done"
-        /\ cpc' = IF m = "invoke" THEN "marshal" ELSE "invLock"
+        /\ \E w \in FirstWrites : cpc' = IF m = "invoke" THEN "marshal" ELSE w
     /\ cur' = nxt /\ nxt' = nxt + 1
     /\ cerr' = "none" /\ rres' = "none" /\ frame' = 0 /\ msgn' = 0
     /\ ctxDone' = FALSE
@@ -276,10 +320,10 @@ StartOK ==
 \* returns through the deferred Close of a stream that was never invoked.
 Marshal ==
     /\ cpc = "marshal"
-    /\ \/ cpc' = "invLock" /\ UNCHANGED <<cres, aborted>>
+    /\ \/ (\E w \in FirstWrites : cpc' = w) /\ UNCHANGED <<cres, aborted>>
        \/ /\ MarshalFail
           /\ Result("marshal")
-          /\ aborted' = [aborted EXCEPT ![cur] = TRUE]
+          /\ aborted' = Abort("marshal")
           /\ cpc' = "closeMu"
     /\ UNCHANGED <<nxt, cur, cmode, cerr, rres, frame, msgn, clpc, ctxDone>>
     /\ UNCHANGED <<svars, mvars, servars, c2s, s2c, smodeOf>>
@@ -287,6 +331,36 @@ Marshal ==
 -----------------------------------------------------------------------------
 (* client: writes. A write takes the write mutex and checks the signals,    *)
 (* then blocks on the wire; the signals are checked again between frames.   *)
+
+MetaLock ==
+    /\ cpc = "metaLock"
+    /\ wlock = "none"
+    /\ IF SigErr = "none"
+       THEN /\ wlock' = "client" /\ cpc' = "metaWrite"
+            /\ UNCHANGED <<fin, sfin, cleanFin, cerr, cres>>
+       ELSE /\ Fin(term, "none", rlock, termBy)
+            /\ SendFail(SigErr)
+            /\ UNCHANGED wlock
+    /\ UNCHANGED <<nxt, cur, cmode, rres, frame, msgn, clpc, ctxDone>>
+    /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, invoked, sendClosed,
+                   recvClosed, term, termBy, stop, cancelSig>>
+    /\ UNCHANGED <<mvars, servars, c2s, s2c, aborted, smodeOf>>
+
+MetaWrite ==
+    /\ cpc = "metaWrite"
+    /\ \/ /\ tport = "open" /\ CanC
+          /\ c2s' = Append(c2s, Pkt("Meta", cur, TRUE))
+          /\ cpc' = "invLock"
+          /\ UNCHANGED <<cerr, cres>>
+       \/ /\ tport = "closed"
+          /\ SendFail(WriteFail)
+          /\ UNCHANGED c2s
+    /\ wlock' = "none"
+    /\ Fin(term, "none", rlock, termBy)
+    /\ UNCHANGED <<nxt, cur, cmode, rres, frame, msgn, clpc, ctxDone>>
+    /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, invoked, sendClosed,
+                   recvClosed, term, termBy, stop, cancelSig>>
+    /\ UNCHANGED <<mvars, servars, s2c, aborted, smodeOf>>
 
 InvLock ==
     /\ cpc = "invLock"
@@ -428,13 +502,24 @@ RecvLock ==
                    cleanFin>>
     /\ UNCHANGED <<mvars, servars, c2s, s2c, ovars>>
 
+\* Get marks a message held while it is unmarshaled; Done releases it.
 RecvGet ==
     /\ cpc = "recvGet"
     /\ pbuf \in {"set", "closed"}
-    /\ pbuf' = IF pbuf = "set" THEN "empty" ELSE "closed"
+    /\ pbuf' = IF pbuf = "set" THEN "held" ELSE "closed"
     /\ rres' = IF pbuf = "set" THEN "ok" ELSE pbErr
-    /\ cpc' = "recvDone"
+    /\ cpc' = IF pbuf = "set" THEN "recvHeld" ELSE "recvDone"
     /\ UNCHANGED <<nxt, cur, cmode, cerr, frame, msgn, clpc, ctxDone>>
+    /\ UNCHANGED <<mu, wlock, rlock, pbErr, sendSig, invoked, sendClosed,
+                   recvClosed, term, termBy, stop, cancelSig, fin, sfin,
+                   cleanFin>>
+    /\ UNCHANGED <<mvars, servars, c2s, s2c, ovars>>
+
+RecvUnmarshal ==
+    /\ cpc = "recvHeld"
+    /\ pbuf' = "empty"
+    /\ cpc' = "recvDone"
+    /\ UNCHANGED <<nxt, cur, cmode, cerr, rres, frame, msgn, clpc, ctxDone>>
     /\ UNCHANGED <<mu, wlock, rlock, pbErr, sendSig, invoked, sendClosed,
                    recvClosed, term, termBy, stop, cancelSig, fin, sfin,
                    cleanFin>>
@@ -515,8 +600,9 @@ ClientCloseWrite ==
                    recvClosed, term, termBy, stop, cancelSig>>
     /\ UNCHANGED <<mvars, servars, s2c, ovars>>
 
-Client == StartOK \/ StartFail \/ Marshal \/ InvLock \/ InvWrite \/ MsgLock \/ MsgFrame
-          \/ CsMu \/ CsLock \/ CsWrite \/ RecvLock \/ RecvGet \/ RecvDone
+Client == StartOK \/ StartFail \/ Marshal \/ MetaLock \/ MetaWrite \/ InvLock \/ InvWrite \/ MsgLock \/ MsgFrame
+          \/ CsMu \/ CsLock \/ CsWrite \/ RecvLock \/ RecvGet \/ RecvUnmarshal
+          \/ RecvDone
           \/ ClientCloseMu \/ ClientCloseLock \/ ClientCloseWrite
 
 \* The caller only has the stream once NewStream wrote the invoke.
@@ -524,7 +610,7 @@ CloserStart ==
     /\ clpc = "idle"
     /\ invoked
     /\ clpc' = "mu"
-    /\ aborted' = IF fin THEN aborted ELSE [aborted EXCEPT ![cur] = TRUE]
+    /\ aborted' = IF fin THEN aborted ELSE Abort("closer")
     /\ UNCHANGED <<cpc, nxt, cur, cmode, cerr, rres, frame, msgn, ctxDone>>
     /\ UNCHANGED <<svars, mvars, servars, c2s, s2c, cres, smodeOf>>
 
@@ -567,7 +653,7 @@ CtxCancel ==
     /\ cur >= 1
     /\ ~ctxDone
     /\ ctxDone' = TRUE
-    /\ aborted' = IF fin THEN aborted ELSE [aborted EXCEPT ![cur] = TRUE]
+    /\ aborted' = IF fin THEN aborted ELSE Abort("ctx")
     /\ UNCHANGED <<cpc, nxt, cur, cmode, cerr, rres, frame, msgn, clpc>>
     /\ UNCHANGED <<svars, mvars, servars, c2s, s2c, cres, smodeOf>>
 
@@ -597,11 +683,14 @@ MgrFin ==
 MgrCtxFinished ==
     /\ mpc = "wait"
     /\ ctxDone
-    /\ FinishedGuard /\ fin
+    /\ FinishedGuard /\ ~HoldCtx /\ fin
     /\ mpc' = "waitfin"
     /\ UNCHANGED <<svars, rg, tport>> /\ MgrUnchangedC
 
-CtxNeedsCancel == ctxDone /\ ~(FinishedGuard /\ fin)
+\* With HoldCtx, the cancel only proceeds once HoldContext succeeded.
+CtxNeedsCancel ==
+    /\ ctxDone
+    /\ IF HoldCtx THEN holdOf[cur] = "held" ELSE ~(FinishedGuard /\ fin)
 UseSoft == SoftCancel /\ (~CheckInvoked \/ invoked)
 
 \* Soft cancel: with a grace period, StopWrites first, then retry SendCancel.
@@ -633,13 +722,30 @@ MgrSoftTry ==
     /\ UNCHANGED tport /\ MgrUnchangedC
 
 \* SendCancel reports busy and there is no grace to wait out: hard cancel.
+\* With the fix, stream.TryCancel records the cancel before the transport is
+\* closed, so that an interrupted send reports the context error.
+BusyCancel ==
+    IF BusyRecordsCancel
+    THEN IF mu = "none" /\ ~fin
+         THEN /\ cancelSig' = TRUE
+              /\ Term("eof", "ctx", "manager")
+              /\ Fin(TRUE, wlock, rlock, NewBy("manager"))
+              /\ UNCHANGED <<mu, wlock, rlock, invoked, sendClosed, recvClosed,
+                             stop>>
+         ELSE /\ cancelSig' = TRUE
+              /\ UNCHANGED <<mu, wlock, rlock, pbuf, pbErr, sendSig, invoked,
+                             sendClosed, recvClosed, term, termBy, stop, fin,
+                             sfin, cleanFin>>
+    ELSE UNCHANGED svars
+
 MgrSoftBusy ==
     /\ mpc = "softTry"
     /\ ~Grace
     /\ (mu /= "none" \/ wlock /= "none")
+    /\ BusyCancel
     /\ tport' = "closed"
     /\ mpc' = "cancelLock"
-    /\ UNCHANGED <<svars, rg>> /\ MgrUnchangedC
+    /\ UNCHANGED rg /\ MgrUnchangedC
 
 \* The grace period elapsed before a cancel was written: hard cancel. A
 \* cancel write still in flight fails once the transport is closed.
@@ -647,9 +753,10 @@ MgrSoftBusy ==
 MgrExpire ==
     /\ \/ Grace /\ mpc \in {"softTry", "softWait"}
        \/ CancelWriteBound /\ mpc = "softWait"
+    /\ BusyCancel
     /\ tport' = "closed"
     /\ mpc' = "cancelLock"
-    /\ UNCHANGED <<svars, rg>> /\ MgrUnchangedC
+    /\ UNCHANGED rg /\ MgrUnchangedC
 
 RgWrite ==
     /\ rg = "write"
@@ -752,7 +859,7 @@ ReaderMsg ==
 
 ReaderPutDone ==
     /\ rpc = "putting"
-    /\ pbuf /= "set"
+    /\ pbuf \notin {"set", "held"}
     /\ rpc' = "idle"
     /\ UNCHANGED <<svars, s2c>> /\ RUnchanged
 
@@ -771,7 +878,8 @@ ReaderCtl ==
             /\ IF sendClosed
                THEN /\ Term("closed", "eof", "clean")
                     /\ Fin(TRUE, wlock, rlock, "clean")
-               ELSE /\ pbuf' = "closed"
+               ELSE /\ pbuf /= "held"
+                    /\ pbuf' = "closed"
                     /\ pbErr' = IF pbuf = "closed" THEN pbErr ELSE "eof"
                     /\ UNCHANGED <<term, termBy, sendSig>> /\ KeepFin
     /\ UNCHANGED <<wlock, rlock, invoked, sendClosed, stop, cancelSig>>
@@ -814,6 +922,18 @@ SrvInvoke ==
     /\ c2s' = Tail(c2s)
     /\ UNCHANGED srdr /\ UNCHANGED s2c /\ SUnchanged
 
+\* Metadata is forwarded like an invoke, once the handler loop is ready, and
+\* kept until an invoke for the same stream arrives.
+SrvMeta ==
+    /\ SrvReady
+    /\ SHead.k = "Meta"
+    /\ SHead.s > scur
+    /\ hpc = "idle"
+    /\ c2s' = Tail(c2s)
+    /\ UNCHANGED <<scur, hpc, sterm, spbuf, spbErr, srecvClosed, ssendClosed,
+                   srdr, smodeOf, s2c>>
+    /\ SUnchanged
+
 SrvDrop ==
     /\ SrvReady
     /\ SHead.k /= "Invoke"
@@ -825,7 +945,7 @@ SrvDrop ==
 
 SrvStuck ==
     /\ SrvReady
-    /\ SHead.k /= "Invoke"
+    /\ SHead.k \notin {"Invoke", "Meta"}
     /\ SHead.s > scur
     /\ srdr' = "stuck"
     /\ UNCHANGED <<scur, hpc, sterm, spbuf, spbErr, srecvClosed, ssendClosed,
@@ -865,7 +985,7 @@ SrvCtl ==
     /\ UNCHANGED <<scur, hpc, ssendClosed, srdr, smodeOf>>
     /\ UNCHANGED s2c /\ SUnchanged
 
-ServerReader == SrvInvoke \/ SrvDrop \/ SrvStuck \/ SrvMsg \/ SrvPutDone
+ServerReader == SrvInvoke \/ SrvMeta \/ SrvDrop \/ SrvStuck \/ SrvMsg \/ SrvPutDone
                 \/ SrvCtl
 
 (* handler *)
@@ -940,23 +1060,114 @@ Terminated ==
     /\ cpc = "end"
     /\ clpc \in {"idle", "done"}
     /\ mpc = "idle"
+    /\ (IF cur = 0 THEN TRUE ELSE holdOf[cur] /= "held")
     /\ rpc = "idle"
     /\ rg /= "write"
 
 ServerIdle ==
     tport = "closed" \/ (c2s = <<>> /\ s2c = <<>> /\ hpc = "idle")
 
+-----------------------------------------------------------------------------
+(* pool: Take hands out the pooled conn only once Unblocked, the previous   *)
+(* stream's context, is done, and otherwise dials a new one, which ends     *)
+(* this model's use of the transport. Invoke Puts the conn back when it     *)
+(* returns; a stream's monitorStream Puts it once the stream's context is   *)
+(* done. Put drops a closed conn.                                           *)
+
+\* The stream context is done when the stream finishes, unless HoldContext
+\* got there first; then when manageStream returns.
+StreamCtxDone ==
+    \/ fin /\ holdOf[cur] = "none"
+    \/ holdOf[cur] = "released"
+
+\* case <-ctx.Done() with HoldCtx: HoldContext fails if the context is
+\* already done, so the stream finished and needs no cancel.
+MgrHold ==
+    /\ HoldCtx
+    /\ mpc = "wait"
+    /\ ctxDone
+    /\ holdOf[cur] = "none"
+    /\ IF fin
+       THEN mpc' = "waitfin" /\ UNCHANGED holdOf
+       ELSE holdOf' = [holdOf EXCEPT ![cur] = "held"] /\ UNCHANGED mpc
+    /\ UNCHANGED <<cvars, svars, rg, tport, rpc, servars, c2s, s2c, ovars,
+                   pooled, mon, taken, ext>>
+
+\* ReleaseContext as manageStream returns, before the next stream starts.
+MgrRelease ==
+    /\ mpc = "idle"
+    /\ cur >= 1 /\ holdOf[cur] = "held"
+    /\ holdOf' = [holdOf EXCEPT ![cur] = "released"]
+    /\ UNCHANGED <<cvars, svars, mvars, servars, c2s, s2c, ovars, pooled, mon,
+                   taken, ext>>
+
+PoolTake ==
+    /\ UsePool
+    /\ cpc = "start"
+    /\ IF cur = 0
+       THEN /\ cpc' = "newstream" /\ mon' = nxt
+            /\ UNCHANGED <<pooled, taken, cres, nxt>>
+       ELSE IF pooled /\ StreamCtxDone /\ tport = "open"
+       THEN /\ cpc' = "newstream" /\ mon' = nxt
+            /\ pooled' = FALSE
+            /\ taken' = [taken EXCEPT ![nxt] = TRUE]
+            /\ UNCHANGED <<cres, nxt>>
+       ELSE /\ cres' = [s \in Streams |-> IF s >= nxt THEN "dialed" ELSE cres[s]]
+            /\ nxt' = NS + 1
+            /\ cpc' = "end"
+            /\ UNCHANGED <<pooled, mon, taken>>
+    /\ UNCHANGED <<cur, cmode, cerr, rres, frame, msgn, clpc, ctxDone>>
+    /\ UNCHANGED <<svars, mvars, servars, c2s, s2c, aborted, smodeOf, holdOf, ext>>
+
+PoolPut ==
+    /\ cpc = "put"
+    /\ pooled' = (tport = "open")
+    /\ mon' = 0
+    /\ cpc' = IF nxt > NS THEN "end" ELSE "start"
+    /\ UNCHANGED <<nxt, cur, cmode, cerr, rres, frame, msgn, clpc, ctxDone>>
+    /\ UNCHANGED <<svars, mvars, servars, c2s, s2c, ovars, taken, holdOf, ext>>
+
+MonPut ==
+    /\ mon = cur /\ cur >= 1
+    /\ cmode = "stream"
+    /\ StreamCtxDone
+    /\ pooled' = (tport = "open")
+    /\ mon' = 0
+    /\ UNCHANGED <<cvars, svars, mvars, servars, c2s, s2c, ovars, taken, holdOf, ext>>
+
+\* Another goroutine calls conn.Close, or the server shuts down or hits its
+\* InactivityTimeout: either way the transport closes under the client. A
+\* stream that had not finished is aborted.
+ExtCloseTransport ==
+    /\ ExtClose
+    /\ ~ext
+    /\ tport = "open"
+    /\ tport' = "closed"
+    /\ ext' = TRUE
+    /\ aborted' = IF cur >= 1 /\ ~fin THEN Abort("ext") ELSE aborted
+    /\ UNCHANGED <<cvars, svars, mpc, rg, rpc, servars, c2s, s2c, cres, smodeOf,
+                   pooled, mon, taken, holdOf>>
+
+-----------------------------------------------------------------------------
+
+P(A) == A /\ UNCHANGED pvars
+
 Next ==
-    \/ Client \/ CloserStart \/ CloserRun \/ CtxCancel \/ Manager \/ Reader
-    \/ ServerReader \/ Handler
+    \/ P(Client) \/ PoolTake \/ PoolPut \/ MonPut \/ MgrHold \/ MgrRelease
+    \/ ExtCloseTransport
+    \/ P(CloserStart) \/ P(CloserRun) \/ P(CtxCancel) \/ P(Manager)
+    \/ P(Reader) \/ P(ServerReader) \/ P(Handler)
     \/ (Terminated /\ UNCHANGED vars)
 
-\* Callers eventually give up on a stream (a timeout), so a remote that never
-\* answers still lets every run end.
+\* With Timeouts, callers eventually give up on a stream, so a remote that
+\* never answers still lets every run end. Without, runs must end on their
+\* own, which only holds for handlers that answer.
 Fairness ==
-    /\ WF_vars(Client) /\ WF_vars(CloserRun) /\ WF_vars(CtxCancel)
-    /\ WF_vars(Manager) /\ WF_vars(Reader)
-    /\ WF_vars(ServerReader) /\ WF_vars(Handler)
+    /\ WF_vars(P(Client) \/ PoolTake \/ PoolPut) /\ WF_vars(MonPut)
+    /\ WF_vars(P(CloserRun))
+    /\ IF Timeouts THEN WF_vars(P(CtxCancel)) ELSE TRUE
+    /\ WF_vars(P(Manager) \/ MgrHold \/ MgrRelease) /\ WF_vars(P(Reader))
+    /\ WF_vars(P(ServerReader)) /\ WF_vars(P(Handler))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -965,13 +1176,19 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 
 \* A stream the remote ended (CloseSend or error), and that finished before
 \* its context was canceled, leaves the transport usable.
-CleanFinishKeepsTransport == cleanFin => tport = "open"
+CleanFinishKeepsTransport == cleanFin => tport = "open" \/ ext
 
 \* A stream fails to start on this transport only because an earlier stream
 \* was canceled or closed while it was still running.
 NoStartOnlyAfterAbort ==
     \A s \in Streams :
-        cres[s] = "nostart" => \E t \in Streams : t < s /\ aborted[t]
+        cres[s] = "nostart" => ext \/ \E t \in Streams : t < s /\ aborted[t] /= "none"
+
+\* A conn the pool hands out starts the next stream: the pool only reuses a
+\* conn once the previous stream's context is done, so nothing about that
+\* stream may close the transport after that.
+TakenConnStarts ==
+    \A s \in Streams : taken[s] => cres[s] /= "nostart" \/ ext
 
 \* The remote never receives a packet for a stream it was never invoked on.
 RemoteNeverStuck == srdr /= "stuck"
@@ -982,8 +1199,16 @@ Expected(m) == CASE m = "echo" -> "ok" [] m = "error" -> "remote"
                  [] OTHER -> "never"
 ResultsCorrect ==
     \A s \in Streams :
-        (cres[s] \notin {"pending", "nostart"} /\ ~aborted[s])
+        (cres[s] \notin {"pending", "nostart", "dialed"} /\ aborted[s] = "none")
             => cres[s] = Expected(smodeOf[s])
+
+\* A stream aborted only by canceling its context returns the context error,
+\* or what the server answered if that won the race, never an error from
+\* the transport closing or the stream ending under it.
+CanceledReportsCtx ==
+    \A s \in Streams :
+        (cres[s] \notin {"pending", "nostart", "dialed"} /\ aborted[s] = "ctx")
+            => cres[s] \in {"ctx", "marshal", Expected(smodeOf[s])}
 
 \* Every run ends with the client side done.
 EventuallyDone == <>Terminated

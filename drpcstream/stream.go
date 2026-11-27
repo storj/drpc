@@ -640,6 +640,15 @@ func (s *Stream) Close() (err error) {
 	}
 
 	s.terminate(termClosed)
+
+	// the remote creates a stream only when its invoke arrives, and waits
+	// forever for a stream that a Close names but no invoke ever creates. a
+	// client stream that was never invoked is closed locally only.
+	if drpcopts.GetStreamKind(&s.opts.Internal) == "cli" && !s.sigs.invoke.IsSet() {
+		s.mu.Unlock()
+		return nil
+	}
+
 	s.mu.Unlock()
 
 	return s.checkCancelError(s.sendPacketLocked(drpcwire.KindClose, false, nil))

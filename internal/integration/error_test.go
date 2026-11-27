@@ -9,9 +9,11 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zeebo/assert"
 
+	"storj.io/drpc"
 	"storj.io/drpc/drpcerr"
 	"storj.io/drpc/drpctest"
 )
@@ -98,4 +100,36 @@ func TestError_UnknownRPCLargeRequest(t *testing.T) {
 	err := conn.Invoke(ctx, "/unknown", Encoding, &In{Data: data(10 << 20)}, new(Out))
 	assert.Error(t, err)
 	assert.That(t, strings.Contains(err.Error(), "unknown rpc"))
+}
+
+type failMarshalEncoding struct{}
+
+func (failMarshalEncoding) Marshal(drpc.Message) ([]byte, error) {
+	return nil, errors.New("marshal failed")
+}
+
+func (failMarshalEncoding) Unmarshal(buf []byte, msg drpc.Message) error {
+	return Encoding.Unmarshal(buf, msg)
+}
+
+func TestError_MarshalKeepsConn(t *testing.T) {
+	ctx := drpctest.NewTracker(t)
+	defer ctx.Close()
+
+	conn := createRawConnection(t, standardImpl, ctx)
+	defer func() { _ = conn.Close() }()
+
+	// the request fails to marshal after the stream is created, so the stream
+	// is closed without ever being invoked.
+	err := conn.Invoke(ctx, "/service.Service/Method1", failMarshalEncoding{}, in(1), new(Out))
+	assert.Error(t, err)
+
+	// a close for a stream the server never saw would leave it waiting for
+	// that stream, so this rpc would hang.
+	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	out, err := NewDRPCServiceClient(conn).Method1(tctx, in(1))
+	assert.NoError(t, err)
+	assert.Equal(t, out.Out, 1)
 }

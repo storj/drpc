@@ -85,3 +85,17 @@ func TestError_Message(t *testing.T) {
 	assert.Error(t, err)
 	assert.Equal(t, err.Error(), "some unique error message")
 }
+
+func TestError_UnknownRPCLargeRequest(t *testing.T) {
+	ctx := drpctest.NewTracker(t)
+	defer ctx.Close()
+
+	conn := createRawConnection(t, standardImpl, ctx)
+	defer func() { _ = conn.Close() }()
+
+	// the request is larger than the writer buffer, so the invoke reaches the
+	// server, which fails the stream while the client is still writing.
+	err := conn.Invoke(ctx, "/unknown", Encoding, &In{Data: data(10 << 20)}, new(Out))
+	assert.Error(t, err)
+	assert.That(t, strings.Contains(err.Error(), "unknown rpc"))
+}

@@ -302,3 +302,43 @@ func TestCancelSoftNonReadingRemote(t *testing.T) {
 		t.Fatal("canceled stream never finished")
 	}
 }
+
+func TestCancelPooledAtFinish(t *testing.T) {
+	tctx := drpctest.NewTracker(t)
+	defer tctx.Close()
+
+	server := impl{
+		Method2Fn: func(stream DRPCService_Method2Stream) error {
+			for {
+				if _, err := stream.Recv(); errors.Is(err, io.EOF) {
+					break
+				} else if err != nil {
+					return err
+				}
+			}
+			return stream.SendAndClose(out(1))
+		},
+	}
+
+	p := drpcpool.New[string, drpcpool.Conn](drpcpool.Options{Capacity: 1})
+	defer func() { _ = p.Close() }()
+
+	// cancel each stream as it finishes. the pool only hands out a conn once
+	// the previous stream's context is done, so a conn taken from it must
+	// never have its transport closed by that cancel afterwards.
+	for i := 0; i < 2000; i++ {
+		ctx, cancel := context.WithCancel(tctx)
+		conn := p.Get(ctx, "key", func(ctx context.Context, key string) (drpcpool.Conn, error) {
+			return createRawConnection(t, server, tctx), nil
+		})
+
+		stream, err := NewDRPCServiceClient(conn).Method2(ctx)
+		assert.NoError(t, err)
+		_ = stream.Send(in(1))
+		go cancel()
+		_, _ = stream.CloseAndRecv()
+		<-stream.Context().Done()
+		_ = conn.Close()
+		cancel()
+	}
+}

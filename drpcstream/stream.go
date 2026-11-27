@@ -9,6 +9,7 @@ import (
 	"io"
 	"runtime/trace"
 	"sync"
+	"sync/atomic"
 
 	"github.com/zeebo/errs"
 
@@ -57,7 +58,11 @@ type Stream struct {
 	pbuf packetBuffer
 	wbuf []byte
 
-	mu   inspectMutex // protects state transitions
+	mu inspectMutex // protects state transitions
+	// ctxHold says who makes the stream context done: ctxFinish when the
+	// stream finishes, ctxHeld once HoldContext succeeded, ctxDone after.
+	ctxHold atomic.Uint32
+
 	sigs struct {
 		send   drpcsignal.Signal // set when done sending messages
 		recv   drpcsignal.Signal // set when done receiving messages
@@ -70,6 +75,12 @@ type Stream struct {
 }
 
 var _ drpc.Stream = (*Stream)(nil)
+
+const (
+	ctxFinish = iota
+	ctxHeld
+	ctxDone
+)
 
 // New returns a new stream bound to the context with the given stream id and
 // will use the writer to write messages on. It is important use monotonically
@@ -291,7 +302,9 @@ func (s *Stream) checkFinished() {
 	if s.sigs.term.IsSet() && s.write.Unlocked() && s.read.Unlocked() {
 		if s.sigs.fin.Set(nil) {
 			s.log("FIN", func() string { return "" })
-			s.ctx.sig.Set(context.Canceled)
+			if s.ctxHold.CompareAndSwap(ctxFinish, ctxDone) {
+				s.ctx.sig.Set(context.Canceled)
+			}
 			if s.fin != nil {
 				s.fin <- struct{}{}
 			}
@@ -562,6 +575,24 @@ func (s *Stream) SendError(serr error) (err error) {
 // stream. Anything written to the transport after that, such as a cancel, is
 // guaranteed to reach the remote after the invoke that creates its stream.
 func (s *Stream) Invoked() bool { return s.sigs.invoke.IsSet() }
+
+// HoldContext keeps the stream context from being done when the stream
+// finishes, until ReleaseContext is called. It returns false if the context is
+// already done, which means the stream already finished. It lets whoever is
+// canceling the stream keep anything that waits on the context, such as a
+// connection pool, from reusing the transport while the cancel may still close
+// it.
+func (s *Stream) HoldContext() bool {
+	return s.ctxHold.CompareAndSwap(ctxFinish, ctxHeld)
+}
+
+// ReleaseContext makes a context held by HoldContext done. It should be called
+// once the stream has finished.
+func (s *Stream) ReleaseContext() {
+	if s.ctxHold.CompareAndSwap(ctxHeld, ctxDone) {
+		s.ctx.sig.Set(context.Canceled)
+	}
+}
 
 // StopWrites causes any writes or flushes that have not yet started to fail
 // with err, and makes an in-progress write stop before its next frame.

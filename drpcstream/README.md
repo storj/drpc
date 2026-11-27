@@ -115,6 +115,17 @@ HandlePacket advances the stream state machine by inspecting the packet. It
 returns any major errors that should terminate the transport the stream is
 operating on as well as a boolean indicating if the stream expects more packets.
 
+#### func (*Stream) HoldContext
+
+```go
+func (s *Stream) HoldContext() bool
+```
+HoldContext keeps the stream context from being done when the stream finishes,
+until ReleaseContext is called. It returns false if the context is already done,
+which means the stream already finished. It lets whoever is canceling the stream
+keep anything that waits on the context, such as a connection pool, from reusing
+the transport while the cancel may still close it.
+
 #### func (*Stream) ID
 
 ```go
@@ -180,6 +191,14 @@ RawRecv returns the raw bytes received for a message.
 func (s *Stream) RawWrite(kind drpcwire.Kind, data []byte) (err error)
 ```
 RawWrite sends the data bytes with the given kind.
+
+#### func (*Stream) ReleaseContext
+
+```go
+func (s *Stream) ReleaseContext()
+```
+ReleaseContext makes a context held by HoldContext done. It should be called
+once the stream has finished.
 
 #### func (*Stream) SendCancel
 

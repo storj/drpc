@@ -120,7 +120,8 @@ type Options struct {
 	//
 	// A wedged transport still gets torn down: the wait is bounded, and it never
 	// blocks on the write itself. If zero or negative, no grace is given and a
-	// concurrent send hard cancels immediately.
+	// concurrent send hard cancels immediately. The cancel write itself is
+	// still bounded, to 100ms.
 	SoftCancelGrace time.Duration
 
 	// InactivityTimeout is the amount of time the manager will wait when

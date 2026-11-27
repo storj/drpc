@@ -271,3 +271,34 @@ func TestCancelRepeatedPooled(t *testing.T) {
 	}
 	assert.Equal(t, conns, 1)
 }
+
+func TestCancelSoftNonReadingRemote(t *testing.T) {
+	ctx := drpctest.NewTracker(t)
+	defer ctx.Close()
+
+	// the handler never reads, so the server reader blocks delivering the
+	// message and never reads the cancel that follows it.
+	conn := createRawConnection(t, impl{
+		Method4Fn: func(stream DRPCService_Method4Stream) error {
+			<-stream.Context().Done()
+			return stream.Context().Err()
+		},
+	}, ctx)
+	defer func() { _ = conn.Close() }()
+
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	stream, err := NewDRPCServiceClient(conn).Method4(sctx)
+	assert.NoError(t, err)
+	assert.NoError(t, stream.Send(in(1)))
+	cancel()
+
+	// the cancel write cannot complete, so it must give up and close the
+	// transport instead of leaving the stream unfinished forever.
+	select {
+	case <-conn.Closed():
+	case <-time.After(10 * time.Second):
+		t.Fatal("canceled stream never finished")
+	}
+}

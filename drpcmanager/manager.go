@@ -50,6 +50,11 @@ const (
 const (
 	softCancelMinBackoff = 100 * time.Microsecond
 	softCancelMaxBackoff = 5 * time.Millisecond
+
+	// softCancelWriteTimeout bounds the cancel write when there is no
+	// SoftCancelGrace. A remote that has not read the cancel by then may never
+	// read it, so the cancel is treated as busy and the transport is closed.
+	softCancelWriteTimeout = 100 * time.Millisecond
 )
 
 // Options controls configuration settings for a manager.
@@ -90,7 +95,8 @@ type Options struct {
 	//
 	// A wedged transport still gets torn down: the wait is bounded, and it never
 	// blocks on the write itself. If zero or negative, no grace is given and a
-	// concurrent send hard cancels immediately.
+	// concurrent send hard cancels immediately. The cancel write itself is
+	// still bounded, to 100ms.
 	SoftCancelGrace time.Duration
 
 	// InactivityTimeout is the amount of time the manager will wait when
@@ -421,7 +427,28 @@ func (m *Manager) sendCancel(ctx context.Context, stream *drpcstream.Stream) (bu
 	defer func() { m.cancelOutcome(busy, err) }()
 
 	if m.opts.SoftCancelGrace <= 0 {
-		return stream.SendCancel(ctx.Err())
+		// a concurrent send still hard cancels immediately, but the cancel
+		// write itself runs in its own goroutine: a remote that stopped
+		// reading would otherwise block it, and this goroutine, forever.
+		type attempt struct {
+			busy bool
+			err  error
+		}
+		result := make(chan attempt, 1)
+		go func() {
+			busy, err := stream.SendCancel(ctx.Err())
+			result <- attempt{busy, err}
+		}()
+
+		timeout := time.NewTimer(softCancelWriteTimeout)
+		defer timeout.Stop()
+
+		select {
+		case a := <-result:
+			return a.busy, a.err
+		case <-timeout.C:
+			return true, nil
+		}
 	}
 
 	// stop new sends from starting so that only the send already in flight

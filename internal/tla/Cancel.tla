@@ -21,23 +21,30 @@
 (* is what lets another process observe the in-between state. A write     *)
 (* blocks while its direction of the wire holds WireCap packets.           *)
 (*                                                                         *)
+(* The client's drpcwire.Writer is modeled: a packet the client writes     *)
+(* stays in c2s with fl FALSE, in the writer's buffer, until a flush puts   *)
+(* it on the wire. Unflushed packets are always the tail of c2s, and the   *)
+(* server only reads flushed ones. A flush holds the write mutex until     *)
+(* the whole buffer is on the wire, one packet per step as the remote      *)
+(* makes room. Packets that carry a stream's control (CloseSend, Close,    *)
+(* Cancel) flush at once; data writes (metadata, invoke, message frames)   *)
+(* flush only when the buffer fills, which AutoFlush allows at any write;  *)
+(* MsgSend flushes unless ManualFlush; Invoke's first receive, and with    *)
+(* ManualFlush every receive, flushes what is left. Writer.Reset drops     *)
+(* the unflushed tail when the next stream starts.                         *)
+(*                                                                         *)
 (* Abstractions:                                                           *)
-(*   - Only the transport writes made by the manager close it, so every    *)
-(*     manager termination carries the context error.                      *)
+(*   - Besides the manager, only ExtClose and pool eviction close the      *)
+(*     transport, and the server only cancels on shutdown (ExtClose).     *)
 (*   - The next stream starts once manageStream for the previous one has   *)
 (*     returned (newStream blocks on m.streams until then) and the reader  *)
 (*     has released the previous stream's mutex.                           *)
-(*   - Writes go straight to the wire: no writer buffer or flush, and no   *)
-(*     invoke metadata.                                                    *)
 (*   - Grace expiry is a nondeterministic step, allowed any time the soft  *)
 (*     cancel is still pending.                                            *)
-(*   - The server stream's own locks are not modeled, and the server       *)
-(*     never cancels or closes the transport.                              *)
-(*   - A NewStream whose invoke write fails does not call Close.           *)
-(*   - The writer's buffer is not modeled. Every write and flush goes      *)
-(*     through one FIFO writer per manager, so a cancel or close reaches   *)
-(*     the wire after any invoke still buffered for the same stream, and   *)
-(*     Writer.Reset only runs once the previous stream finished.           *)
+(*   - The server stream's own locks are not modeled, and its writes go    *)
+(*     straight to the wire: every server write flushes.                   *)
+(*   - The writer's sticky error is not modeled: a write to the buffer     *)
+(*     after the transport closed succeeds, and a flush then fails.        *)
 (*                                                                         *)
 (* Constants toggle known fixes so the model can be checked against bugs   *)
 (* it should find:                                                         *)
@@ -73,6 +80,10 @@
 (*                   SoftCancel, no Grace and a "noread" handler: the      *)
 (*                   cancel write to a remote that stopped reading blocks  *)
 (*                   manageStream forever.                                 *)
+(*   RecvFlushFix  - a receive ignores its flush failing once sending is   *)
+(*                   over (8aeec05). FALSE with AutoFlush violates         *)
+(*                   ResultsCorrect: Invoke returns io.EOF from flushing   *)
+(*                   the rest of a request the server already rejected.   *)
 (*                                                                         *)
 (* Known limitation: with no per-stream flow control, a "noread" handler   *)
 (* never sees a Close or Cancel sent after a message, so ServerDrains      *)
@@ -101,7 +112,10 @@ CONSTANTS
     BusyRecordsCancel, \* a busy soft cancel records the cancel first
     Concurrent,     \* the next call may start while the current one runs
     SetupReportsCancel, \* invoke writes on a canceled stream report the cancel
-    PoolEvict       \* the pool may evict or expire its idle conn
+    PoolEvict,      \* the pool may evict or expire its idle conn
+    AutoFlush,      \* a data write may fill the writer's buffer and flush it
+    ManualFlush,    \* stream-mode clients set ManualFlush
+    RecvFlushFix    \* a receive ignores a flush error once sending is over
 
 Streams == 1..NS
 Errs == {"eof", "remote", "ctx", "tport", "closed"}
@@ -181,6 +195,13 @@ ovars == <<cres, aborted, smodeOf>>
 pvars == <<pooled, mon, taken, holdOf, ext, wpc, wctx, sem, semEarly>>
 vars == <<cvars, svars, mvars, servars, c2s, s2c, ovars, pvars>>
 
+\* A client packet written to the writer's buffer, not yet flushed.
+BPkt(k, last) == [k |-> k, s |-> cur, last |-> last, fl |-> FALSE]
+IsFl(p) == p.fl
+NumFl == Len(SelectSeq(c2s, IsFl))
+\* Writer.Empty: nothing is buffered.
+WEmpty == NumFl = Len(c2s)
+
 Init ==
     /\ cpc = "start" /\ nxt = 1 /\ cur = 0 /\ cmode = "invoke"
     /\ cerr = "none" /\ rres = "none" /\ frame = 0 /\ msgn = 0
@@ -204,8 +225,11 @@ Init ==
     /\ wpc = "none" /\ wctx = FALSE /\ sem = FALSE /\ semEarly = FALSE
 
 TypeOK ==
-    /\ cpc \in {"start", "newstream", "put", "marshal", "metaLock", "metaWrite", "invLock", "invWrite", "msgLock", "msgFrame",
-                "csMu", "csLock", "csWrite", "recvLock", "recvGet", "recvHeld",
+    /\ cpc \in {"start", "newstream", "put", "marshal", "metaLock", "metaWrite",
+                "metaFlush", "invLock", "invWrite", "invFlush", "msgLock",
+                "msgFrame", "frameFlush", "msgFlushChk", "msgFlush",
+                "csMu", "csLock", "csWrite", "recvLock", "recvFlush",
+                "recvRead", "recvGet", "recvHeld",
                 "recvDone", "closeMu", "closeLock", "closeWrite", "end"}
     /\ nxt \in 1..NS+1 /\ cur \in 0..NS
     /\ cmode \in {"invoke", "stream"}
@@ -225,7 +249,8 @@ TypeOK ==
     /\ hpc \in {"idle", "recv", "reply", "closesend", "senderr", "wait"}
     /\ spbuf \in {"empty", "set", "closed"}
     /\ srdr \in {"idle", "putting", "stuck"}
-    /\ Len(c2s) <= WireCap /\ Len(s2c) <= WireCap
+    /\ NumFl <= WireCap /\ Len(s2c) <= WireCap
+    /\ \A i \in 1..Len(c2s) - 1 : ~c2s[i].fl => ~c2s[i + 1].fl
     /\ cres \in [Streams -> {"pending", "nostart", "dialed", "ok", "marshal"}
                            \cup Errs]
     /\ mon \in 0..NS
@@ -234,8 +259,7 @@ TypeOK ==
 -----------------------------------------------------------------------------
 (* helpers *)
 
-Pkt(k, s, last) == [k |-> k, s |-> s, last |-> last]
-CanC == Len(c2s) < WireCap
+Pkt(k, s, last) == [k |-> k, s |-> s, last |-> last, fl |-> TRUE]
 CanS == Len(s2c) < WireCap
 First(old, new) == IF old = "none" THEN new ELSE old
 
@@ -401,7 +425,9 @@ WaitStreams ==
           /\ cleanFin' = FALSE
           /\ mpc' = "wait" /\ rg' = "none"
           /\ wpc' = "none"
-          /\ UNCHANGED <<tport, rpc, servars, c2s, s2c, cres, smodeOf, pooled,
+          \* Writer.Reset drops what the previous stream left buffered
+          /\ c2s' = SelectSeq(c2s, IsFl)
+          /\ UNCHANGED <<tport, rpc, servars, s2c, cres, smodeOf, pooled,
                          mon, taken, holdOf, ext, wctx, sem, semEarly>>
 
 Waiter == WaitBegin \/ WaitSem \/ WaitPrev \/ WaitStreams
@@ -436,20 +462,38 @@ MetaLock ==
                    recvClosed, term, termBy, stop, cancelSig>>
     /\ UNCHANGED <<mvars, servars, c2s, s2c, aborted, smodeOf>>
 
+\* Writer.WriteFrame appends to the buffer. A write that fills it flushes,
+\* holding the write mutex; with AutoFlush any write may.
+KeepW == UNCHANGED <<wlock, fin, sfin, cleanFin, cerr, cres>>
+WDone == wlock' = "none" /\ Fin(term, "none", rlock, termBy)
+
+\* A flush in progress ends once every buffered packet is on the wire, or
+\* fails once the transport is closed.
+FlushEnds(done, fail) ==
+    /\ \/ tport = "open" /\ WEmpty /\ done
+       \/ tport = "closed" /\ WDone /\ fail
+    /\ UNCHANGED c2s
+
+MetaDone == cpc' = "invLock" /\ WDone /\ UNCHANGED <<cerr, cres>>
+
 MetaWrite ==
     /\ cpc = "metaWrite"
-    /\ \/ /\ tport = "open" /\ CanC
-          /\ c2s' = Append(c2s, Pkt("Meta", cur, TRUE))
-          /\ cpc' = "invLock"
-          /\ UNCHANGED <<cerr, cres>>
-       \/ /\ tport = "closed"
-          /\ SetupFail(WriteFail)
-          /\ UNCHANGED c2s
-    /\ wlock' = "none"
-    /\ Fin(term, "none", rlock, termBy)
-    /\ UNCHANGED <<nxt, cur, cmode, rres, frame, msgn, clpc, ctxDone>>
-    /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, invoked, sendClosed,
-                   recvClosed, term, termBy, stop, cancelSig>>
+    /\ c2s' = Append(c2s, BPkt("Meta", TRUE))
+    /\ \/ MetaDone
+       \/ AutoFlush /\ cpc' = "metaFlush" /\ KeepW
+    /\ UNCHANGED <<frame, msgn, invoked>>
+    /\ UNCHANGED <<nxt, cur, cmode, rres, clpc, ctxDone>>
+    /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, sendClosed, recvClosed,
+                   term, termBy, stop, cancelSig>>
+    /\ UNCHANGED <<mvars, servars, s2c, aborted, smodeOf>>
+
+MetaFlush ==
+    /\ cpc = "metaFlush"
+    /\ FlushEnds(MetaDone, SetupFail(WriteFail))
+    /\ UNCHANGED <<frame, msgn, invoked>>
+    /\ UNCHANGED <<nxt, cur, cmode, rres, clpc, ctxDone>>
+    /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, sendClosed, recvClosed,
+                   term, termBy, stop, cancelSig>>
     /\ UNCHANGED <<mvars, servars, s2c, aborted, smodeOf>>
 
 InvLock ==
@@ -466,19 +510,26 @@ InvLock ==
                    recvClosed, term, termBy, stop, cancelSig>>
     /\ UNCHANGED <<mvars, servars, c2s, s2c, aborted, smodeOf>>
 
+\* The invoke counts as written, for Stream.Invoked, once WriteFrame returned.
+InvDone ==
+    /\ invoked' = TRUE /\ cpc' = "msgLock" /\ WDone /\ UNCHANGED <<cerr, cres>>
+
 InvWrite ==
     /\ cpc = "invWrite"
-    /\ \/ /\ tport = "open" /\ CanC
-          /\ c2s' = Append(c2s, Pkt("Invoke", cur, TRUE))
-          /\ invoked' = TRUE
-          /\ cpc' = "msgLock"
-          /\ UNCHANGED <<cerr, cres>>
-       \/ /\ tport = "closed"
-          /\ SetupFail(WriteFail)
-          /\ UNCHANGED <<c2s, invoked>>
-    /\ wlock' = "none"
-    /\ Fin(term, "none", rlock, termBy)
-    /\ UNCHANGED <<nxt, cur, cmode, rres, frame, msgn, clpc, ctxDone>>
+    /\ c2s' = Append(c2s, BPkt("Invoke", TRUE))
+    /\ \/ InvDone
+       \/ AutoFlush /\ cpc' = "invFlush" /\ KeepW /\ UNCHANGED invoked
+    /\ UNCHANGED <<frame, msgn>>
+    /\ UNCHANGED <<nxt, cur, cmode, rres, clpc, ctxDone>>
+    /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, sendClosed, recvClosed,
+                   term, termBy, stop, cancelSig>>
+    /\ UNCHANGED <<mvars, servars, s2c, aborted, smodeOf>>
+
+InvFlush ==
+    /\ cpc = "invFlush"
+    /\ FlushEnds(InvDone, SetupFail(WriteFail) /\ UNCHANGED invoked)
+    /\ UNCHANGED <<frame, msgn>>
+    /\ UNCHANGED <<nxt, cur, cmode, rres, clpc, ctxDone>>
     /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, sendClosed, recvClosed,
                    term, termBy, stop, cancelSig>>
     /\ UNCHANGED <<mvars, servars, s2c, aborted, smodeOf>>
@@ -497,32 +548,67 @@ MsgLock ==
                    recvClosed, term, termBy, stop, cancelSig>>
     /\ UNCHANGED <<mvars, servars, c2s, s2c, aborted, smodeOf>>
 
+\* After n messages: the next one, or CloseSend.
+MsgDone(n) ==
+    /\ cpc' = IF n < NumMsgs THEN "msgLock" ELSE "csMu"
+    /\ WDone /\ UNCHANGED <<cerr, cres>>
+
+\* A frame was written. After the last, MsgSend flushes unless ManualFlush;
+\* Invoke's RawWrite does not. Between frames the signals are checked again.
+FrameDone ==
+    IF frame + 1 = Frames
+    THEN /\ frame' = 0 /\ msgn' = msgn + 1
+         /\ IF cmode = "stream" /\ ~ManualFlush
+            THEN cpc' = "msgFlushChk" /\ KeepW
+            ELSE MsgDone(msgn + 1)
+    ELSE /\ frame' = frame + 1 /\ UNCHANGED msgn
+         /\ IF SigErr = "none"
+            THEN cpc' = "msgFrame" /\ KeepW
+            ELSE WDone /\ SendFail(SigErr)
+
 MsgFrame ==
     /\ cpc = "msgFrame"
-    /\ \/ /\ tport = "open" /\ CanC
-          /\ c2s' = Append(c2s, Pkt("Msg", cur, frame + 1 = Frames))
-          /\ IF frame + 1 = Frames
-             THEN /\ wlock' = "none"
-                  /\ Fin(term, "none", rlock, termBy)
-                  /\ frame' = 0 /\ msgn' = msgn + 1
-                  /\ cpc' = IF msgn + 1 < NumMsgs THEN "msgLock" ELSE "csMu"
-                  /\ UNCHANGED <<cerr, cres>>
-             ELSE /\ frame' = frame + 1
-                  /\ UNCHANGED msgn
-                  /\ IF SigErr = "none"
-                     THEN UNCHANGED <<wlock, cpc, fin, sfin, cleanFin, cerr,
-                                      cres>>
-                     ELSE /\ wlock' = "none"
-                          /\ Fin(term, "none", rlock, termBy)
-                          /\ SendFail(SigErr)
-       \/ /\ tport = "closed"
-          /\ wlock' = "none"
-          /\ Fin(term, "none", rlock, termBy)
-          /\ SendFail(WriteFail)
-          /\ UNCHANGED <<c2s, frame, msgn>>
+    /\ c2s' = Append(c2s, BPkt("Msg", frame + 1 = Frames))
+    /\ \/ FrameDone
+       \/ AutoFlush /\ cpc' = "frameFlush" /\ KeepW /\ UNCHANGED <<frame, msgn>>
+    /\ UNCHANGED invoked
     /\ UNCHANGED <<nxt, cur, cmode, rres, clpc, ctxDone>>
-    /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, invoked, sendClosed,
-                   recvClosed, term, termBy, stop, cancelSig>>
+    /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, sendClosed, recvClosed,
+                   term, termBy, stop, cancelSig>>
+    /\ UNCHANGED <<mvars, servars, s2c, aborted, smodeOf>>
+
+FrameFlush ==
+    /\ cpc = "frameFlush"
+    /\ FlushEnds(FrameDone, SendFail(WriteFail) /\ UNCHANGED <<frame, msgn>>)
+    /\ UNCHANGED invoked
+    /\ UNCHANGED <<nxt, cur, cmode, rres, clpc, ctxDone>>
+    /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, sendClosed, recvClosed,
+                   term, termBy, stop, cancelSig>>
+    /\ UNCHANGED <<mvars, servars, s2c, aborted, smodeOf>>
+
+\* rawFlushLocked: nothing to do on an empty buffer; otherwise fail on a
+\* recorded cancel or the other signals, else flush.
+FlushSigErr == IF cancelSig THEN "ctx" ELSE SigErr
+
+MsgFlushChk ==
+    /\ cpc = "msgFlushChk"
+    /\ IF WEmpty THEN MsgDone(msgn)
+       ELSE IF FlushSigErr /= "none"
+       THEN WDone /\ SendFail(FlushSigErr)
+       ELSE cpc' = "msgFlush" /\ KeepW
+    /\ UNCHANGED <<c2s, frame, msgn, invoked>>
+    /\ UNCHANGED <<nxt, cur, cmode, rres, clpc, ctxDone>>
+    /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, sendClosed, recvClosed,
+                   term, termBy, stop, cancelSig>>
+    /\ UNCHANGED <<mvars, servars, s2c, aborted, smodeOf>>
+
+MsgFlush ==
+    /\ cpc = "msgFlush"
+    /\ FlushEnds(MsgDone(msgn), SendFail(WriteFail))
+    /\ UNCHANGED <<frame, msgn, invoked>>
+    /\ UNCHANGED <<nxt, cur, cmode, rres, clpc, ctxDone>>
+    /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, sendClosed, recvClosed,
+                   term, termBy, stop, cancelSig>>
     /\ UNCHANGED <<mvars, servars, s2c, aborted, smodeOf>>
 
 \* CloseSend: lock mu; a terminated or send-closed stream returns nil.
@@ -549,30 +635,25 @@ CsLock ==
        THEN /\ Fin(term, "none", rlock, termBy)
             /\ SendFail("ctx")
             /\ UNCHANGED <<wlock, sendClosed, term, termBy, sendSig, pbuf,
-                           pbErr>>
+                           pbErr, c2s>>
        ELSE /\ wlock' = "client"
             /\ sendClosed' = TRUE
             /\ IF recvClosed
                THEN Term("closed", "eof", "clean")
                ELSE /\ sendSig' = "closed"
                     /\ UNCHANGED <<term, termBy, pbuf, pbErr>>
+            /\ c2s' = Append(c2s, BPkt("CloseSend", TRUE))
             /\ cpc' = "csWrite"
             /\ UNCHANGED <<fin, sfin, cleanFin, cerr, cres>>
     /\ UNCHANGED <<nxt, cur, cmode, rres, frame, msgn, clpc, ctxDone>>
     /\ UNCHANGED <<rlock, invoked, recvClosed, stop, cancelSig>>
-    /\ UNCHANGED <<mvars, servars, c2s, s2c, aborted, smodeOf>>
+    /\ UNCHANGED <<mvars, servars, s2c, aborted, smodeOf>>
 
+\* sendPacketLocked: the packet is buffered, then the whole buffer flushed.
 CsWrite ==
     /\ cpc = "csWrite"
-    /\ \/ /\ tport = "open" /\ CanC
-          /\ c2s' = Append(c2s, Pkt("CloseSend", cur, TRUE))
-          /\ cpc' = "recvLock"
-          /\ UNCHANGED <<cerr, cres>>
-       \/ /\ tport = "closed"
-          /\ SendFail(WriteFail)
-          /\ UNCHANGED c2s
-    /\ wlock' = "none"
-    /\ Fin(term, "none", rlock, termBy)
+    /\ FlushEnds(cpc' = "recvLock" /\ WDone /\ UNCHANGED <<cerr, cres>>,
+                 SendFail(WriteFail))
     /\ UNCHANGED <<nxt, cur, cmode, rres, frame, msgn, clpc, ctxDone>>
     /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, invoked, sendClosed,
                    recvClosed, term, termBy, stop, cancelSig>>
@@ -582,8 +663,48 @@ CsWrite ==
 (* client: MsgRecv takes the read mutex, waits for a message or the closed *)
 (* buffer, then releases the mutex and runs checkFinished.                 *)
 
+\* checkRecvFlush: Invoke's first receive, and with ManualFlush every
+\* receive, flushes what is still buffered (RawFlush). With RecvFlushFix, a
+\* flush error once sending is over is ignored, so the receive reports what
+\* the remote sent.
+RecvFlushes == cmode = "invoke" \/ ManualFlush
+
+RecvFlushFail(e) ==
+    IF RecvFlushFix /\ sendSig /= "none"
+    THEN cpc' = "recvRead" /\ UNCHANGED cres
+    ELSE /\ Result(e)
+         /\ cpc' = IF cmode = "invoke" THEN "closeMu" ELSE NextStream
+
 RecvLock ==
     /\ cpc = "recvLock"
+    /\ IF ~RecvFlushes
+       THEN cpc' = "recvRead" /\ UNCHANGED <<wlock, fin, sfin, cleanFin, cres>>
+       ELSE /\ wlock = "none"
+            /\ IF WEmpty
+               THEN /\ cpc' = "recvRead" /\ Fin(term, "none", rlock, termBy)
+                    /\ UNCHANGED <<wlock, cres>>
+               ELSE IF FlushSigErr /= "none"
+               THEN /\ Fin(term, "none", rlock, termBy)
+                    /\ RecvFlushFail(FlushSigErr)
+                    /\ UNCHANGED wlock
+               ELSE /\ wlock' = "client" /\ cpc' = "recvFlush"
+                    /\ UNCHANGED <<fin, sfin, cleanFin, cres>>
+    /\ UNCHANGED <<nxt, cur, cmode, cerr, rres, frame, msgn, clpc, ctxDone>>
+    /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, invoked, sendClosed,
+                   recvClosed, term, termBy, stop, cancelSig>>
+    /\ UNCHANGED <<mvars, servars, c2s, s2c, aborted, smodeOf>>
+
+RecvFlush ==
+    /\ cpc = "recvFlush"
+    /\ FlushEnds(cpc' = "recvRead" /\ WDone /\ UNCHANGED cres,
+                 RecvFlushFail(WriteFail))
+    /\ UNCHANGED <<nxt, cur, cmode, cerr, rres, frame, msgn, clpc, ctxDone>>
+    /\ UNCHANGED <<mu, rlock, pbuf, pbErr, sendSig, invoked, sendClosed,
+                   recvClosed, term, termBy, stop, cancelSig>>
+    /\ UNCHANGED <<mvars, servars, s2c, aborted, smodeOf>>
+
+RecvRead ==
+    /\ cpc = "recvRead"
     /\ rlock' = TRUE
     /\ cpc' = "recvGet"
     /\ UNCHANGED <<nxt, cur, cmode, cerr, rres, frame, msgn, clpc, ctxDone>>
@@ -647,19 +768,19 @@ CloseLockStep(who) ==
     /\ mu' = "none"
     /\ IF stop
        THEN /\ Fin(term, "none", rlock, termBy)
-            /\ UNCHANGED <<wlock>> /\ KeepTerm
+            /\ UNCHANGED <<wlock, c2s>> /\ KeepTerm
        ELSE /\ Term("closed", "closed", "local")
             /\ IF CloseSkipsWrite
                THEN /\ Fin(TRUE, "none", rlock, NewBy("local"))
-                    /\ UNCHANGED wlock
+                    /\ UNCHANGED <<wlock, c2s>>
                ELSE /\ wlock' = who
+                    /\ c2s' = Append(c2s, BPkt("Close", TRUE))
                     /\ KeepFin
 
+\* The flush of the Close; nothing checks its error.
 CloseWriteStep ==
-    /\ \/ /\ tport = "open" /\ CanC
-          /\ c2s' = Append(c2s, Pkt("Close", cur, TRUE))
-       \/ /\ tport = "closed"
-          /\ UNCHANGED c2s
+    /\ tport = "closed" \/ WEmpty
+    /\ UNCHANGED c2s
     /\ wlock' = "none"
     /\ Fin(term, "none", rlock, termBy)
 
@@ -679,7 +800,7 @@ ClientCloseLock ==
     /\ cpc' = IF CloseSkipsWrite THEN NextStream ELSE "closeWrite"
     /\ UNCHANGED <<nxt, cur, cmode, cerr, rres, frame, msgn, clpc, ctxDone>>
     /\ UNCHANGED <<rlock, invoked, sendClosed, recvClosed, stop, cancelSig>>
-    /\ UNCHANGED <<mvars, servars, c2s, s2c, ovars>>
+    /\ UNCHANGED <<mvars, servars, s2c, ovars>>
 
 ClientCloseWrite ==
     /\ cpc = "closeWrite"
@@ -690,9 +811,10 @@ ClientCloseWrite ==
                    recvClosed, term, termBy, stop, cancelSig>>
     /\ UNCHANGED <<mvars, servars, s2c, ovars>>
 
-Client == Marshal \/ MetaLock \/ MetaWrite \/ InvLock \/ InvWrite \/ MsgLock \/ MsgFrame
-          \/ CsMu \/ CsLock \/ CsWrite \/ RecvLock \/ RecvGet \/ RecvUnmarshal
-          \/ RecvDone
+Client == Marshal \/ MetaLock \/ MetaWrite \/ MetaFlush \/ InvLock \/ InvWrite
+          \/ InvFlush \/ MsgLock \/ MsgFrame \/ FrameFlush \/ MsgFlushChk
+          \/ MsgFlush \/ CsMu \/ CsLock \/ CsWrite \/ RecvLock \/ RecvFlush
+          \/ RecvRead \/ RecvGet \/ RecvUnmarshal \/ RecvDone
           \/ ClientCloseMu \/ ClientCloseLock \/ ClientCloseWrite
 
 \* The caller only has the stream once NewStream wrote the invoke.
@@ -720,7 +842,7 @@ CloserLock ==
     /\ clpc' = IF CloseSkipsWrite THEN "done" ELSE "write"
     /\ UNCHANGED <<cpc, nxt, cur, cmode, cerr, rres, frame, msgn, ctxDone>>
     /\ UNCHANGED <<rlock, invoked, sendClosed, recvClosed, stop, cancelSig>>
-    /\ UNCHANGED <<mvars, servars, c2s, s2c, ovars>>
+    /\ UNCHANGED <<mvars, servars, s2c, ovars>>
 
 CloserWrite ==
     /\ clpc = "write"
@@ -809,12 +931,14 @@ MgrSoftTry ==
        THEN /\ mpc' = "cancelLock"
             /\ Fin(term, "none", rlock, termBy)
             /\ UNCHANGED <<wlock, rg>> /\ KeepTerm
+            /\ UNCHANGED c2s
        ELSE /\ Term("eof", "ctx", "manager")
             /\ wlock' = "mgr" /\ rg' = "write" /\ mpc' = "softWait"
+            /\ c2s' = Append(c2s, BPkt("Cancel", TRUE))
             /\ KeepFin
     /\ UNCHANGED <<mu, rlock, invoked, sendClosed, recvClosed, stop,
                    cancelSig>>
-    /\ UNCHANGED tport /\ MgrUnchangedC
+    /\ UNCHANGED <<tport, cvars, s2c, servars, ovars, rpc>>
 
 \* SendCancel reports busy and there is no grace to wait out: hard cancel.
 \* With the fix, stream.TryCancel records the cancel before the transport is
@@ -855,10 +979,8 @@ MgrExpire ==
 
 RgWrite ==
     /\ rg = "write"
-    /\ \/ /\ tport = "open" /\ CanC
-          /\ c2s' = Append(c2s, Pkt("Cancel", cur, TRUE))
-       \/ /\ tport = "closed"
-          /\ UNCHANGED c2s
+    /\ tport = "closed" \/ WEmpty
+    /\ UNCHANGED c2s
     /\ wlock' = "none"
     /\ Fin(term, "none", rlock, termBy)
     /\ rg' = "done"
@@ -1004,7 +1126,7 @@ Reader == ReaderDrop \/ ReaderMsg \/ ReaderPutDone \/ ReaderCtl
 (* it wait forever for that stream, so it stops reading.                    *)
 
 SHead == Head(c2s)
-SrvReady == srdr = "idle" /\ tport = "open" /\ c2s /= <<>>
+SrvReady == srdr = "idle" /\ tport = "open" /\ NumFl > 0
 SUnchanged == UNCHANGED <<cvars, svars, mvars, cres, aborted>>
 
 SrvInvoke ==
@@ -1166,7 +1288,7 @@ Terminated ==
     /\ rg /= "write"
 
 ServerIdle ==
-    tport = "closed" \/ (c2s = <<>> /\ s2c = <<>> /\ hpc = "idle")
+    tport = "closed" \/ (NumFl = 0 /\ s2c = <<>> /\ hpc = "idle")
 
 -----------------------------------------------------------------------------
 (* pool: Take hands out the pooled conn only once Unblocked, the previous   *)
@@ -1280,6 +1402,18 @@ PoolEvictConn ==
 
 -----------------------------------------------------------------------------
 
+\* The transport write of a flush in progress puts buffered packets on the
+\* wire one at a time, as the remote makes room.
+Flushing ==
+    \/ cpc \in {"metaFlush", "invFlush", "frameFlush", "msgFlush", "recvFlush",
+               "csWrite", "closeWrite"}
+    \/ clpc = "write" \/ rg = "write"
+
+WireFlush ==
+    /\ Flushing /\ tport = "open" /\ ~WEmpty /\ NumFl < WireCap
+    /\ c2s' = [c2s EXCEPT ![NumFl + 1].fl = TRUE]
+    /\ UNCHANGED <<cvars, svars, mvars, servars, s2c, ovars>>
+
 P(A) == A /\ UNCHANGED pvars
 
 Next ==
@@ -1287,7 +1421,7 @@ Next ==
     \/ ExtCloseTransport \/ SrvShutdownCancel \/ PoolEvictConn
     \/ Waiter \/ WaitCtxCancel \/ MgrFin \/ MgrSoftStart
     \/ P(CloserStart) \/ P(CloserRun) \/ P(CtxCancel) \/ P(Manager)
-    \/ P(Reader) \/ P(ServerReader) \/ P(Handler)
+    \/ P(Reader) \/ P(ServerReader) \/ P(Handler) \/ P(WireFlush)
     \/ (Terminated /\ UNCHANGED vars)
 
 \* With Timeouts, callers eventually give up on a stream, so a remote that
@@ -1300,7 +1434,7 @@ Fairness ==
     /\ WF_vars(P(Manager) \/ MgrHold \/ MgrRelease \/ MgrFin \/ MgrSoftStart)
     /\ WF_vars(Waiter)
     /\ IF Timeouts THEN WF_vars(WaitCtxCancel) ELSE TRUE
-    /\ WF_vars(P(Reader))
+    /\ WF_vars(P(Reader)) /\ WF_vars(P(WireFlush))
     /\ WF_vars(P(ServerReader)) /\ WF_vars(P(Handler))
 
 Spec == Init /\ [][Next]_vars /\ Fairness

@@ -320,10 +320,21 @@ ClientCloseLock ==
     /\ Step(Go(cl, IF CloseSkipsWrite THEN NextStream(cl) ELSE "closeWrite"),
             CloseLockSt("client"), CloseLockWire)
 
+\* Invoke combines the error of its deferred Close into what it returns: a
+\* recorded cancel, even after a successful flush (checkCancelError), or a
+\* Close that cannot be flushed fails a call that had succeeded. An error
+\* already returned is kept, as errs.Is still matches it.
+CloseResult(c) ==
+    IF c.res[c.cur] /= "ok" THEN c
+    ELSE IF st.cancel THEN Result(c, "ctx")
+    ELSE IF WEmpty THEN c
+    ELSE Result(c, "closed")
+
 ClientCloseWrite ==
     /\ cl.pc = "closeWrite"
     /\ CloseWriteReady
-    /\ Step(Go(cl, NextStream(cl)), Unlock(st), c2s)
+    /\ LET c == CloseResult(cl)
+       IN Step(Go(c, NextStream(c)), Unlock(st), c2s)
 
 Client == Marshal \/ MetaLock \/ MetaWrite \/ MetaFlush \/ InvLock \/ InvWrite
           \/ InvFlush \/ MsgLock \/ MsgFrame \/ FrameFlush \/ MsgFlushChk

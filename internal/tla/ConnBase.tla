@@ -231,7 +231,9 @@ Term(s, sendErr, recvErr, by) ==
               !.pbErr = IF s.pbuf = "closed" THEN @ ELSE recvErr]
 
 \* Stream.checkFinished: a terminated stream with no read or write in
-\* progress finishes, which closes its context and sends on sfin.
+\* progress finishes, which closes its context and sends on sfin. One step
+\* suffices: the context is done before fin is set, so HoldContext never
+\* succeeds on a stream already seen as finished.
 Fin(s) ==
     IF s.term /\ s.wlock = "none" /\ ~s.rlock /\ ~s.fin
     THEN [s EXCEPT !.fin = TRUE, !.sfin = 1,

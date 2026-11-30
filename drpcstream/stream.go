@@ -300,11 +300,14 @@ func (s *Stream) HandlePacket(pkt drpcwire.Packet) (err error) {
 // well as when the stream becomes terminated.
 func (s *Stream) checkFinished() {
 	if s.sigs.term.IsSet() && s.write.Unlocked() && s.read.Unlocked() {
+		// make the context done before the stream is seen as finished, so
+		// that HoldContext never succeeds on a finished stream: a cancel
+		// holding it would close the transport of a stream that finished.
+		if s.ctxHold.CompareAndSwap(ctxFinish, ctxDone) {
+			s.ctx.sig.Set(context.Canceled)
+		}
 		if s.sigs.fin.Set(nil) {
 			s.log("FIN", func() string { return "" })
-			if s.ctxHold.CompareAndSwap(ctxFinish, ctxDone) {
-				s.ctx.sig.Set(context.Canceled)
-			}
 			if s.fin != nil {
 				s.fin <- struct{}{}
 			}

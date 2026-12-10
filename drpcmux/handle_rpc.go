@@ -20,7 +20,7 @@ func (m *Mux) HandleRPC(stream drpc.Stream, rpc string) (err error) {
 
 	in := any(stream)
 	if data.in1 != streamType {
-		msg, ok := reflect.New(data.in1.Elem()).Interface().(drpc.Message)
+		msg, ok := reflect.TypeAssert[drpc.Message](reflect.New(data.in1.Elem()))
 		if !ok {
 			return drpc.InternalError.New("invalid rpc input type")
 		}

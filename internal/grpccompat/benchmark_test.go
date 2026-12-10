@@ -7,17 +7,23 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"testing"
 
 	"github.com/zeebo/assert"
 	"google.golang.org/protobuf/proto"
 
+	"storj.io/drpc/drpcconn"
 	"storj.io/drpc/drpcmanager"
+	"storj.io/drpc/drpcmetadata"
+	"storj.io/drpc/drpcmux"
+	"storj.io/drpc/drpcserver"
 	"storj.io/drpc/drpcstream"
+	"storj.io/drpc/drpctest"
 )
 
 // benchCtx has no Done channel. Using b.Context would include the cost of
-// registering a cancellation callback for every call.
+// watching cancellation for every call.
 var benchCtx = context.Background()
 
 var benchmarkImpl = &serviceImpl{
@@ -81,6 +87,7 @@ func benchmarkBoth(b *testing.B, fn func(b *testing.B, in *In, client Client)) {
 	}{
 		{"Small", &In{In: 5}},
 		{"Med", &In{In: 1, Buf: make([]byte, 2<<10)}},
+		{"Split", &In{In: 1, Buf: make([]byte, 60<<10)}},
 		{"Large", &In{In: 1, Buf: make([]byte, 1<<20)}},
 	} {
 
@@ -92,6 +99,18 @@ func benchmarkBoth(b *testing.B, fn func(b *testing.B, in *In, client Client)) {
 			})
 			b.Run("DRPC", func(b *testing.B) {
 				conn, close := createDRPCConnectionWithOptions(b, benchmarkImpl.DRPC(), options)
+				defer close()
+				fn(b, size.Value, drpcWrapper{conn})
+			})
+			// Measure automatic flushing on the same pipe, then over
+			// loopback TCP.
+			b.Run("DRPCDefault", func(b *testing.B) {
+				conn, close := createDRPCConnection(b, benchmarkImpl.DRPC())
+				defer close()
+				fn(b, size.Value, drpcWrapper{conn})
+			})
+			b.Run("DRPCTCP", func(b *testing.B) {
+				conn, close := createDRPCConnectionTCP(b, benchmarkImpl.DRPC())
 				defer close()
 				fn(b, size.Value, drpcWrapper{conn})
 			})
@@ -112,6 +131,36 @@ func BenchmarkUnitary(b *testing.B) {
 			assert.NoError(b, err)
 		}
 	})
+}
+
+// BenchmarkUnitaryCancelable includes the per-stream cancellation watcher.
+func BenchmarkUnitaryCancelable(b *testing.B) {
+	conn, close := createDRPCConnection(b, benchmarkImpl.DRPC())
+	defer close()
+	client := drpcWrapper{conn}
+	in := &In{In: 5}
+	ctx := b.Context()
+	b.ReportAllocs()
+	for b.Loop() {
+		_, err := client.Method1(ctx, in)
+		assert.NoError(b, err)
+	}
+}
+
+// BenchmarkUnitaryMetadata adds one metadata packet to the small DRPCDefault
+// call.
+func BenchmarkUnitaryMetadata(b *testing.B) {
+	conn, close := createDRPCConnection(b, benchmarkImpl.DRPC())
+	defer close()
+	client := drpcWrapper{conn}
+	in := &In{In: 5}
+	ctx := drpcmetadata.Add(benchCtx, "trace-id", "0123456789abcdef")
+
+	b.ReportAllocs()
+	for b.Loop() {
+		_, err := client.Method1(ctx, in)
+		assert.NoError(b, err)
+	}
 }
 
 func BenchmarkInputStream(b *testing.B) {
@@ -174,4 +223,44 @@ func BenchmarkBidirectionalStream(b *testing.B) {
 			assert.NoError(b, err)
 		}
 	})
+}
+
+// createDRPCConnectionTCP runs a default DRPC server over loopback TCP.
+func createDRPCConnectionTCP(b *testing.B, server DRPCServiceServer) (DRPCServiceClient, func()) {
+	lis, err := new(net.ListenConfig).Listen(b.Context(), "tcp", "127.0.0.1:0")
+	assert.NoError(b, err)
+	defer func() { _ = lis.Close() }()
+
+	ctx := drpctest.NewTracker(b)
+	mux := drpcmux.New()
+	assert.NoError(b, DRPCRegisterService(mux, server))
+	srv := drpcserver.New(mux)
+
+	accepted := make(chan error, 1)
+	ctx.Run(func(ctx context.Context) {
+		c, err := lis.Accept()
+		accepted <- err
+		if err != nil {
+			return
+		}
+		_ = srv.ServeOne(ctx, c)
+	})
+
+	c, err := new(net.Dialer).DialContext(b.Context(), "tcp", lis.Addr().String())
+	if err != nil {
+		_ = lis.Close()
+		ctx.Close()
+		b.Fatal(err)
+	}
+	if err := <-accepted; err != nil {
+		_ = c.Close()
+		ctx.Close()
+		b.Fatal(err)
+	}
+
+	conn := drpcconn.New(c)
+	return NewDRPCServiceClient(conn), func() {
+		_ = conn.Close()
+		ctx.Close()
+	}
 }

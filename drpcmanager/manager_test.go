@@ -4,6 +4,7 @@
 package drpcmanager
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -608,6 +609,27 @@ func TestWriteErrorCloses(t *testing.T) {
 	assert.That(t, closed(man.Closed()))
 }
 
+type shortWriteTransport struct{ failWriteTransport }
+
+func (shortWriteTransport) Write(p []byte) (int, error) { return len(p) - 1, nil }
+
+func TestShortWriteCloses(t *testing.T) {
+	man := New(shortWriteTransport{failWriteTransport{closed: make(chan struct{})}})
+	defer func() { _ = man.Close() }()
+	_, err := (transportWriter{man}).Write([]byte("rpc"))
+	assert.That(t, errors.Is(err, io.ErrShortWrite))
+	assert.That(t, closed(man.Closed()))
+}
+
+func TestShortWritevCloses(t *testing.T) {
+	man := New(shortWriteTransport{failWriteTransport{closed: make(chan struct{})}})
+	defer func() { _ = man.Close() }()
+	bufs := net.Buffers{[]byte("header"), []byte("body")}
+	_, err := (vecTransportWriter{transportWriter{man}}).WriteBuffers(&bufs)
+	assert.That(t, errors.Is(err, io.ErrShortWrite))
+	assert.That(t, closed(man.Closed()))
+}
+
 // TestWriteErrorReset checks that a connection reset seen by a write closes
 // the manager with a drpc.ClosedError, the same as one seen by a read.
 func TestWriteErrorReset(t *testing.T) {
@@ -657,4 +679,91 @@ func TestSoftCancel_WriteError(t *testing.T) {
 	// the failed write closes the manager, which also ends the grace wait, so
 	// the attempt can lose the race to report its error.
 	t.Run("Grace", func(t *testing.T) { run(t, time.Second, cancelError, cancelBusy) })
+}
+
+// countingTCPConn overrides Write but inherits the socket's writev.
+type countingTCPConn struct {
+	*net.TCPConn
+	mu      sync.Mutex
+	written int
+}
+
+func (c *countingTCPConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	c.written += len(p)
+	c.mu.Unlock()
+	return c.TCPConn.Write(p)
+}
+
+// A promoted writev would bypass the wrapper's Write.
+func TestLargeFrameUsesWrapperWrite(t *testing.T) {
+	lis, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	assert.NoError(t, err)
+	defer func() { _ = lis.Close() }()
+
+	done := make(chan int, 1)
+	go func() {
+		conn, err := lis.Accept()
+		if err != nil {
+			done <- -1
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		n, _ := io.Copy(io.Discard, conn)
+		done <- int(n)
+	}()
+
+	raw, err := new(net.Dialer).DialContext(t.Context(), "tcp", lis.Addr().String())
+	assert.NoError(t, err)
+	conn := &countingTCPConn{TCPConn: raw.(*net.TCPConn)}
+
+	man := New(conn)
+	stream, err := man.NewClientStream(t.Context(), "rpc")
+	assert.NoError(t, err)
+	assert.NoError(t, stream.RawWrite(drpcwire.KindInvoke, []byte("rpc")))
+	assert.NoError(t, stream.RawWrite(drpcwire.KindMessage, make([]byte, 64<<10)))
+	assert.NoError(t, stream.RawFlush())
+	assert.NoError(t, man.Close())
+
+	conn.mu.Lock()
+	written := conn.written
+	conn.mu.Unlock()
+	assert.Equal(t, written, <-done)
+	assert.That(t, written > 64<<10)
+}
+
+// Exercise the direct socket path and verify that a failed writev terminates
+// both the stream and the manager.
+func TestLargeFrameWritev(t *testing.T) {
+	lis, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	assert.NoError(t, err)
+	defer func() { _ = lis.Close() }()
+
+	raw, err := new(net.Dialer).DialContext(t.Context(), "tcp", lis.Addr().String())
+	assert.NoError(t, err)
+	srv, err := lis.Accept()
+	assert.NoError(t, err)
+	defer func() { _ = srv.Close() }()
+
+	man := New(raw)
+	defer func() { _ = man.Close() }()
+
+	data := bytes.Repeat([]byte("x"), 64<<10)
+	stream, err := man.NewClientStream(t.Context(), "rpc")
+	assert.NoError(t, err)
+	assert.NoError(t, stream.RawWrite(drpcwire.KindMessage, data))
+
+	pkt, err := drpcwire.NewReader(srv).ReadPacket()
+	assert.NoError(t, err)
+	assert.Equal(t, pkt.Kind, drpcwire.KindMessage)
+	assert.That(t, bytes.Equal(pkt.Data, data))
+
+	// Keep the read side open so only the failed write can close man.
+	assert.NoError(t, raw.(*net.TCPConn).CloseWrite())
+	assert.Error(t, stream.RawWrite(drpcwire.KindMessage, data))
+	select {
+	case <-man.Closed():
+	case <-time.After(5 * time.Second):
+		t.Fatal("writev failure did not terminate the manager")
+	}
 }

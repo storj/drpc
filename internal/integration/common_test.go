@@ -5,6 +5,8 @@ package integration
 
 import (
 	"context"
+	"errors"
+	"hash/fnv"
 	"io"
 	"net"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	"github.com/zeebo/assert"
 	"github.com/zeebo/errs"
 
+	"storj.io/drpc"
 	"storj.io/drpc/drpcconn"
 	"storj.io/drpc/drpcerr"
 	"storj.io/drpc/drpcmanager"
@@ -21,6 +24,7 @@ import (
 	"storj.io/drpc/drpcmux"
 	"storj.io/drpc/drpcserver"
 	"storj.io/drpc/drpcsignal"
+	"storj.io/drpc/drpcstream"
 	"storj.io/drpc/drpctest"
 )
 
@@ -39,11 +43,66 @@ func data(n int64) []byte {
 func in(n int64) *In   { return &In{In: n} }
 func out(n int64) *Out { return &Out{Out: n} }
 
+type setup struct {
+	name         string
+	tcp, wrapped bool
+}
+
+var setups = []setup{
+	{name: "pipe"},
+	{name: "pipe-wrapped", wrapped: true},
+	{name: "tcp", tcp: true},
+	{name: "tcp-wrapped", tcp: true, wrapped: true},
+}
+
+// Pick a reproducible setup for tests that only need one connection. The
+// test name's hash spreads such tests across the transports, so each name
+// always runs on the same one; use forEachSetup when a test must cover all
+// of them.
+func setupOf(t testing.TB) setup {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(t.Name()))
+	return setups[h.Sum32()%uint32(len(setups))]
+}
+
+func forEachSetup(t *testing.T, test func(*testing.T, setup)) {
+	for _, cfg := range setups {
+		t.Run(cfg.name, func(t *testing.T) { test(t, cfg) })
+	}
+}
+
 func createRawConnection(t testing.TB, server DRPCServiceServer, ctx *drpctest.Tracker) *drpcconn.Conn {
-	c1, c2 := net.Pipe()
+	return setupOf(t).rawConnection(t, server, ctx)
+}
+
+// createRawPipeConnection uses net.Pipe so writes block until the peer reads
+// them.
+func createRawPipeConnection(t testing.TB, server DRPCServiceServer, ctx *drpctest.Tracker) *drpcconn.Conn {
+	cfg := setupOf(t)
+	cfg.tcp = false
+	return cfg.rawConnection(t, server, ctx)
+}
+
+func (cfg setup) rawConnection(t testing.TB, server DRPCServiceServer, ctx *drpctest.Tracker) *drpcconn.Conn {
 	mux := drpcmux.New()
 	assert.NoError(t, DRPCRegisterService(mux, server))
-	srv := drpcserver.New(mux)
+
+	var handler drpc.Handler = mux
+	if cfg.wrapped {
+		handler = wrappingHandler{mux}
+	}
+
+	var c1, c2 net.Conn
+	if !cfg.tcp {
+		c1, c2 = net.Pipe()
+	} else {
+		c1, c2 = tcpPair(t)
+		if cfg.wrapped {
+			c1, c2 = invertingConn{c1.(*net.TCPConn)}, invertingConn{c2.(*net.TCPConn)}
+		}
+	}
+
+	srv := drpcserver.New(handler)
 	ctx.Run(func(ctx context.Context) { _ = srv.ServeOne(ctx, c1) })
 	return drpcconn.NewWithOptions(c2, drpcconn.Options{
 		Manager: drpcmanager.Options{
@@ -52,9 +111,66 @@ func createRawConnection(t testing.TB, server DRPCServiceServer, ctx *drpctest.T
 	})
 }
 
+// tcpPair returns both ends of a loopback TCP connection.
+func tcpPair(t testing.TB) (net.Conn, net.Conn) {
+	lis, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	assert.NoError(t, err)
+	defer func() { _ = lis.Close() }()
+
+	// A loopback connection can wait in the listen queue until Accept.
+	c2, err := new(net.Dialer).DialContext(t.Context(), "tcp", lis.Addr().String())
+	assert.NoError(t, err)
+	c1, err := lis.Accept()
+	if err != nil {
+		_ = c2.Close()
+		t.Fatalf("accept loopback connection: %v", err)
+	}
+	return c1, c2
+}
+
+// invertingConn inverts every byte it reads and writes. It embeds the
+// *net.TCPConn, and so inherits the methods net.Buffers would use to write
+// through the socket directly.
+type invertingConn struct{ *net.TCPConn }
+
+func (c invertingConn) Read(p []byte) (int, error) {
+	n, err := c.TCPConn.Read(p)
+	invert(p[:n])
+	return n, err
+}
+
+func (c invertingConn) Write(p []byte) (int, error) {
+	q := append([]byte(nil), p...)
+	invert(q)
+	return c.TCPConn.Write(q)
+}
+
+func invert(p []byte) {
+	for i := range p {
+		p[i] = ^p[i]
+	}
+}
+
+// wrappingHandler wraps each stream as tracing middleware would.
+type wrappingHandler struct{ drpc.Handler }
+
+func (h wrappingHandler) HandleRPC(stream drpc.Stream, rpc string) error {
+	return h.Handler.HandleRPC(wrappedStream{stream.(*drpcstream.Stream)}, rpc)
+}
+
+type wrappedStream struct{ *drpcstream.Stream }
+
+func (s wrappedStream) MsgSend(msg drpc.Message, enc drpc.Encoding) error {
+	return s.Stream.MsgSend(msg, enc)
+}
+
 func createConnection(t testing.TB, server DRPCServiceServer) (DRPCServiceClient, func()) {
+	return setupOf(t).connection(t, server)
+}
+
+func (cfg setup) connection(t testing.TB, server DRPCServiceServer) (DRPCServiceClient, func()) {
 	ctx := drpctest.NewTracker(t)
-	conn := createRawConnection(t, server, ctx)
+	conn := cfg.rawConnection(t, server, ctx)
 	return NewDRPCServiceClient(conn), func() {
 		_ = conn.Close()
 		ctx.Close()
@@ -92,6 +208,18 @@ func (i impl) Method4(stream DRPCService_Method4Stream) error {
 // standard impl
 //
 
+func countRequests(recv func() (*In, error)) (int64, error) {
+	for n := int64(0); ; n++ {
+		_, err := recv()
+		if errors.Is(err, io.EOF) {
+			return n, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+}
+
 var standardImpl = impl{
 	Method1Fn: func(ctx context.Context, in *In) (*Out, error) {
 		if in.In != 1 {
@@ -108,33 +236,32 @@ var standardImpl = impl{
 	},
 
 	Method2Fn: func(stream DRPCService_Method2Stream) error {
-		for {
-			_, err := stream.Recv()
-			if err != nil {
-				break
-			}
+		n, err := countRequests(stream.Recv)
+		if err != nil {
+			return err
 		}
-		return stream.SendAndClose(&Out{Out: 2})
+		return stream.SendAndClose(&Out{Out: n})
 	},
 
 	Method3Fn: func(_ *In, stream DRPCService_Method3Stream) error {
-		_ = stream.Send(&Out{Out: 3})
-		_ = stream.Send(&Out{Out: 3})
-		_ = stream.Send(&Out{Out: 3})
+		for range 3 {
+			if err := stream.Send(&Out{Out: 3}); err != nil {
+				return err
+			}
+		}
 		return nil
 	},
 
 	Method4Fn: func(stream DRPCService_Method4Stream) error {
-		for {
-			_, err := stream.Recv()
-			if err != nil {
-				break
+		n, err := countRequests(stream.Recv)
+		if err != nil {
+			return err
+		}
+		for range n {
+			if err := stream.Send(&Out{Out: n}); err != nil {
+				return err
 			}
 		}
-		_ = stream.Send(&Out{Out: 4})
-		_ = stream.Send(&Out{Out: 4})
-		_ = stream.Send(&Out{Out: 4})
-		_ = stream.Send(&Out{Out: 4})
 		return nil
 	},
 }

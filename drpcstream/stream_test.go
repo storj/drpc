@@ -393,16 +393,30 @@ func TestStream_StopWrites(t *testing.T) {
 	// a write in progress stops before its next frame rather than finishing.
 	t.Run("FrameBoundary", func(t *testing.T) {
 		var st *Stream
-		var writes int
+		var buf []byte
 		wr := drpcwire.NewWriter(writerFunc(func(p []byte) (int, error) {
-			writes++
+			buf = append(buf, p...)
 			st.StopWrites(stop)
 			return len(p), nil
 		}), 1)
 		st = NewWithOptions(ctx, 0, wr, Options{SplitSize: 1})
 
 		assert.Equal(t, st.RawWrite(drpcwire.KindMessage, []byte("data")), stop)
-		assert.Equal(t, writes, 1)
+
+		// Count frames on the wire. Write boundaries can differ from frame
+		// boundaries.
+		frames := 0
+		for {
+			rem, _, ok, err := drpcwire.ParseFrame(buf)
+			assert.NoError(t, err)
+			if !ok {
+				break
+			}
+			buf = rem
+			frames++
+		}
+		assert.Equal(t, frames, 1)
+		assert.Equal(t, len(buf), 0)
 	})
 
 	// terminal messages must not tell the remote that a stream that was cut

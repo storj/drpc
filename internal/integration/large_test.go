@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"math/rand"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/zeebo/assert"
@@ -16,7 +16,9 @@ import (
 	"storj.io/drpc/drpctest"
 )
 
-func TestLarge(t *testing.T) {
+func TestLarge(t *testing.T) { forEachSetup(t, testLarge) }
+
+func testLarge(t *testing.T, cfg setup) {
 	ctx := drpctest.NewTracker(t)
 	defer ctx.Close()
 
@@ -24,9 +26,15 @@ func TestLarge(t *testing.T) {
 	// define some test helpers
 	//
 
-	type any = interface{}
+	// Use different, reproducible sequences for each direction.
+	rng := rand.New(rand.NewPCG(1, 2))
+	var requests, responses [100]int64
+	for i := range requests {
+		requests[i] = int64(rng.IntN(4 << 15))
+		responses[i] = int64(rng.IntN(4 << 15))
+	}
 
-	receiver := func(recv func() (any, error), valid func(any) bool) error {
+	receiver := func(recv func() (any, error), want []int64, valid func(any, int64) bool) error {
 		var got []any
 		for {
 			in, err := recv()
@@ -37,27 +45,30 @@ func TestLarge(t *testing.T) {
 			}
 			got = append(got, in)
 		}
-		for _, v := range got {
-			if !valid(v) {
-				return errs.New("invalid data")
+		if len(got) != len(want) {
+			return errs.New("received %d messages, want %d", len(got), len(want))
+		}
+		for i, v := range got {
+			if !valid(v, want[i]) {
+				return errs.New("invalid message %d, want size %d", i, want[i])
 			}
 		}
 		return nil
 	}
 
-	sender := func(send func(n int64) error) error {
-		for range 100 {
-			if err := send(int64(rand.Intn(4 << 15))); err != nil {
+	sender := func(send func(n int64) error, sizes []int64) error {
+		for _, n := range sizes {
+			if err := send(n); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 
-	run := func(send func(n int64) error, recv func() (any, error), valid func(any) bool, close func() error) error {
+	run := func(sizes, want []int64, send func(n int64) error, recv func() (any, error), valid func(any, int64) bool, close func() error) error {
 		ch := make(chan error, 2)
-		go func() { ch <- receiver(recv, valid) }()
-		go func() { ch <- errs.Combine(sender(send), close()) }()
+		go func() { ch <- receiver(recv, want, valid) }()
+		go func() { ch <- errs.Combine(sender(send, sizes), close()) }()
 		return errs.Combine(<-ch, <-ch)
 	}
 
@@ -65,14 +76,17 @@ func TestLarge(t *testing.T) {
 	// execute the actual test
 	//
 
-	cli, close := createConnection(t, &impl{
+	serverDone := make(chan error, 1)
+	cli, close := cfg.connection(t, &impl{
 		Method4Fn: func(stream DRPCService_Method4Stream) error {
-			return run(
+			err := run(responses[:], requests[:],
 				func(n int64) error { return stream.Send(&Out{Out: n, Data: data(n)}) },
 				func() (any, error) { return stream.Recv() },
-				func(in any) bool { return bytes.Equal(in.(*In).Data, data(in.(*In).In)) },
+				func(v any, n int64) bool { in := v.(*In); return in.In == n && bytes.Equal(in.Data, data(n)) },
 				stream.CloseSend,
 			)
+			serverDone <- err
+			return err
 		},
 	})
 	defer close()
@@ -81,10 +95,11 @@ func TestLarge(t *testing.T) {
 	assert.NoError(t, err)
 	defer func() { assert.NoError(t, stream.Close()) }()
 
-	assert.NoError(t, run(
+	assert.NoError(t, run(requests[:], responses[:],
 		func(n int64) error { return stream.Send(&In{In: n, Data: data(n)}) },
 		func() (any, error) { return stream.Recv() },
-		func(out any) bool { return bytes.Equal(out.(*Out).Data, data(out.(*Out).Out)) },
+		func(v any, n int64) bool { out := v.(*Out); return out.Out == n && bytes.Equal(out.Data, data(n)) },
 		stream.CloseSend,
 	))
+	assert.NoError(t, <-serverDone)
 }

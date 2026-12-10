@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"unsafe"
 
 	"github.com/zeebo/errs"
 
@@ -161,7 +162,7 @@ func (c *Conn) doInvokeSend(stream *drpcstream.Stream, rpc string, data []byte, 
 			return err
 		}
 	}
-	if err := stream.RawWrite(drpcwire.KindInvoke, []byte(rpc)); err != nil {
+	if err := stream.RawWrite(drpcwire.KindInvoke, stringBytes(rpc)); err != nil {
 		return err
 	}
 	if err := stream.RawWrite(drpcwire.KindMessage, data); err != nil {
@@ -199,8 +200,15 @@ func (c *Conn) doNewStream(stream *drpcstream.Stream, rpc string, metadata []byt
 			return err
 		}
 	}
-	if err := stream.RawWrite(drpcwire.KindInvoke, []byte(rpc)); err != nil {
+	if err := stream.RawWrite(drpcwire.KindInvoke, stringBytes(rpc)); err != nil {
 		return err
 	}
 	return nil
+}
+
+// stringBytes gives the writer a read-only view of s. Converting with
+// []byte(s) would allocate because the transport receives the slice: one
+// allocation per Invoke and NewStream. io.Writer forbids modifying it.
+func stringBytes(s string) []byte {
+	return unsafe.Slice(unsafe.StringData(s), len(s))
 }

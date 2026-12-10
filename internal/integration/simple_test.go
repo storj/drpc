@@ -21,11 +21,13 @@ import (
 	"storj.io/drpc/drpctest"
 )
 
-func TestSimple(t *testing.T) {
+func TestSimple(t *testing.T) { forEachSetup(t, testSimple) }
+
+func testSimple(t *testing.T, cfg setup) {
 	ctx := drpctest.NewTracker(t)
 	defer ctx.Close()
 
-	cli, close := createConnection(t, standardImpl)
+	cli, close := cfg.connection(t, standardImpl)
 	defer close()
 
 	{
@@ -47,14 +49,13 @@ func TestSimple(t *testing.T) {
 	{
 		stream, err := cli.Method3(ctx, &In{In: 3})
 		assert.NoError(t, err)
-		for {
+		for range 3 {
 			out, err := stream.Recv()
-			if errors.Is(err, io.EOF) {
-				break
-			}
 			assert.NoError(t, err)
 			assert.True(t, Equal(out, &Out{Out: 3}))
 		}
+		_, err = stream.Recv()
+		assert.That(t, errors.Is(err, io.EOF))
 	}
 
 	{
@@ -65,14 +66,13 @@ func TestSimple(t *testing.T) {
 		assert.NoError(t, stream.Send(&In{In: 4}))
 		assert.NoError(t, stream.Send(&In{In: 4}))
 		assert.NoError(t, stream.CloseSend())
-		for {
+		for range 4 {
 			out, err := stream.Recv()
-			if errors.Is(err, io.EOF) {
-				break
-			}
 			assert.NoError(t, err)
 			assert.True(t, Equal(out, &Out{Out: 4}))
 		}
+		_, err = stream.Recv()
+		assert.That(t, errors.Is(err, io.EOF))
 	}
 
 	{

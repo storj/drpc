@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"testing"
 
 	"github.com/zeebo/assert"
@@ -118,10 +119,11 @@ func TestTransport_ErrorCausesCancel(t *testing.T) {
 	// net.Pipe has a nondeterministic select inside of the read call on the local
 	// side and remote side being closed, and in some rare cases it will see the
 	// remote side closed first, returning io.EOF instead of io.ErrClosedPipe, so
-	// we have to check that as well.
+	// we have to check that as well. a socket reports net.ErrClosed.
 	{
 		err := <-cerr
 		t.Log("client error:", err)
-		assert.That(t, errors.Is(err, io.ErrClosedPipe) || errors.Is(err, context.Canceled))
+		assert.That(t, errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) ||
+			errors.Is(err, context.Canceled))
 	}
 }

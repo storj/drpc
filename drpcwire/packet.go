@@ -126,6 +126,11 @@ bad:
 
 // AppendFrame appends a marshaled form of the frame to the provided buffer.
 func AppendFrame(buf []byte, fr Frame) []byte {
+	return append(appendFrameHeader(buf, fr), fr.Data...)
+}
+
+// appendFrameHeader appends the frame header without the payload.
+func appendFrameHeader(buf []byte, fr Frame) []byte {
 	control := byte(fr.Kind << 1)
 	if fr.Done {
 		control |= 0b00000001
@@ -139,7 +144,6 @@ func AppendFrame(buf []byte, fr Frame) []byte {
 	out = AppendVarint(out, fr.ID.Stream)
 	out = AppendVarint(out, fr.ID.Message)
 	out = AppendVarint(out, uint64(len(fr.Data)))
-	out = append(out, fr.Data...)
 	return out
 }
 

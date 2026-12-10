@@ -60,6 +60,19 @@ func UnmarshalError(data []byte) error
 ```
 UnmarshalError unmarshals the marshaled error to one with a code.
 
+#### type BuffersWriter
+
+```go
+type BuffersWriter interface {
+	io.Writer
+	WriteBuffers(bufs *net.Buffers) (int64, error)
+}
+```
+
+BuffersWriter can write a frame header and payload in one call. WriteBuffers may
+advance or replace the slice descriptors in bufs. It must leave the bytes
+unchanged and retain no references after returning.
+
 #### type Frame
 
 ```go
@@ -276,6 +289,13 @@ func NewWriter(w io.Writer, size int) *Writer
 NewWriter returns a Writer that will attempt to buffer size data before sending
 it to the io.Writer.
 
+#### func  NewWriterWithBuffers
+
+```go
+func NewWriterWithBuffers(w BuffersWriter, size int) *Writer
+```
+NewWriterWithBuffers is like NewWriter but uses WriteBuffers for large frames.
+
 #### func (*Writer) Empty
 
 ```go
@@ -305,8 +325,9 @@ Reset clears any pending data in the buffer.
 ```go
 func (b *Writer) WriteFrame(fr Frame) (err error)
 ```
-WriteFrame appends the frame into the buffer, and if the buffer is larger than
-the configured size, flushes it.
+WriteFrame buffers a frame and flushes when the buffer reaches its configured
+size. With NewWriterWithBuffers, payloads at least that large go directly to the
+underlying writer.
 
 #### func (*Writer) WritePacket
 

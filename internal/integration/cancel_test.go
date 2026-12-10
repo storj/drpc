@@ -278,7 +278,7 @@ func TestCancelSoftNonReadingRemote(t *testing.T) {
 
 	// the handler never reads, so the server reader blocks delivering the
 	// message and never reads the cancel that follows it.
-	conn := createRawConnection(t, impl{
+	conn := createRawPipeConnection(t, impl{
 		Method4Fn: func(stream DRPCService_Method4Stream) error {
 			<-stream.Context().Done()
 			return stream.Context().Err()

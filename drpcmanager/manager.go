@@ -159,7 +159,15 @@ func NewWithOptions(tr drpc.Transport, opts Options) *Manager {
 		streams: make(chan streamInfo),
 	}
 
-	m.wr = drpcwire.NewWriter(transportWriter{m}, opts.WriterBufferSize)
+	// A wrapper can inherit the socket's writev while overriding Write.
+	// Restrict net.Buffers to bare sockets so it can't bypass the override.
+	tw := transportWriter{m}
+	switch tr.(type) {
+	case *net.TCPConn, *net.UnixConn:
+		m.wr = drpcwire.NewWriterWithBuffers(vecTransportWriter{tw}, opts.WriterBufferSize)
+	default:
+		m.wr = drpcwire.NewWriter(tw, opts.WriterBufferSize)
+	}
 
 	// initialize the stream buffer
 	m.sbuf.init()
@@ -267,6 +275,24 @@ type transportWriter struct{ m *Manager }
 
 func (w transportWriter) Write(p []byte) (int, error) {
 	n, err := w.m.tr.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		w.m.terminate(managerClosed.Wrap(closedIfReset(err)))
+	}
+	return n, err
+}
+
+// vecTransportWriter uses writev on TCP and Unix sockets.
+type vecTransportWriter struct{ transportWriter }
+
+func (w vecTransportWriter) WriteBuffers(bufs *net.Buffers) (int64, error) {
+	n, err := bufs.WriteTo(w.m.tr)
+	if err == nil && len(*bufs) > 0 {
+		// A short write leaves the peer waiting for the rest of the frame.
+		err = io.ErrShortWrite
+	}
 	if err != nil {
 		w.m.terminate(managerClosed.Wrap(closedIfReset(err)))
 	}

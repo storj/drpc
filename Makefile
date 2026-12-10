@@ -18,8 +18,14 @@ docs:
 generate:
 	./scripts/run.sh '*' go generate ./...
 
+.PHONY: tools
+tools:
+	./scripts/tools.sh
+
+# Use the linter versions pinned in scripts/tools.mod.
 .PHONY: lint
-lint:
+lint: export PATH := $(CURDIR)/.bin:$(PATH)
+lint: tools
 	./scripts/run.sh -v 'examples' check-copyright
 	./scripts/run.sh -v 'examples' check-large-files
 	./scripts/run.sh -v 'examples' check-imports ./...

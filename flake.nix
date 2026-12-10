@@ -26,53 +26,6 @@
 
         devShell =
           let devtools = {
-            staticcheck = buildGoModule {
-              name = "staticcheck";
-              src = fetchFromGitHub {
-                owner = "dominikh";
-                repo = "go-tools";
-                rev = "2025.1.1";
-                sha256 = "sha256-ekSOXaVSFdzM76tcj1hbtzhYw4fnFX3VkTnsGtJanXg=";
-              };
-              doCheck = false;
-              subPackages = [ "cmd/staticcheck" ];
-              vendorHash = "sha256-HssfBnSKdVZVgf4f0mwsGTwhiszBlE2HmDy7cvyvJ60=";
-            };
-
-            golangci-lint = buildGoModule rec {
-              name = "golangci-lint";
-              version = "2.1.1";
-              src = fetchFromGitHub {
-                owner = "golangci";
-                repo = "golangci-lint";
-                rev = "v${version}";
-                hash = "sha256-yOsXQmOmhCHDR5Q6ngyk6Lax5SKm81sdHglgTxxMS9w=";
-              };
-              doCheck = false;
-              subPackages = [ "cmd/golangci-lint" ];
-              vendorHash = "sha256-g7VievbIxKCbdy00kv7JcOggvVnfMEzuw5cnLOc/oVc=";
-            };
-
-            ci = buildGoModule {
-              name = "ci";
-              src = fetchFromGitHub {
-                owner = "storj";
-                repo = "ci";
-                rev = "79f1c57325dc26b2b2862a518f69d1bb3ac8333f";
-                sha256 = "sha256-JDSZ/YTyzNNw16E3z9mk/DjswVSa19BbPnRVwQRye2M=";
-              };
-              doCheck = false;
-              vendorHash = "sha256-W/ZVtwo1BUIvJ9bCR4p5lBa2edyQQaSmnWqwMe0bOhI=";
-              allowGoReference = true; # until check-imports stops needing this
-              subPackages = [
-                "check-copyright"
-                "check-large-files"
-                "check-imports"
-                "check-atomic-align"
-                "check-errs"
-              ];
-            };
-
             protoc-gen-go-grpc = buildGoModule {
               name = "protoc-gen-go-grpc";
               src = fetchFromGitHub {
@@ -151,6 +104,8 @@
               subPackages = [ "./godocdown" ];
             };
           };
+        # the linters and checkers come from scripts/tools.mod: make lint
+        # builds them, so that every environment runs the same versions.
         in mkShell {
             buildInputs = [
               defaultPackage
@@ -165,9 +120,6 @@
               devtools.protoc-gen-go
               devtools.protoc-gen-gogo
               devtools.protoc-gen-twirp
-              devtools.staticcheck
-              devtools.golangci-lint
-              devtools.ci
               devtools.stringer
               devtools.godocdown
             ];

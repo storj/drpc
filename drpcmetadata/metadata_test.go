@@ -4,14 +4,13 @@
 package drpcmetadata
 
 import (
-	"context"
 	"testing"
 
 	"github.com/zeebo/assert"
 )
 
 func TestAddGet(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 
 	{
 		metadata, ok := Get(ctx)

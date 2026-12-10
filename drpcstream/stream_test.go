@@ -165,7 +165,7 @@ func TestStream_Unblocks(t *testing.T) {
 }
 
 func TestStream_ContextCancel(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	st := New(ctx, 0, drpcwire.NewWriter(io.Discard, 0))
 
 	child, cancel := context.WithCancel(st.Context())
@@ -203,7 +203,7 @@ func TestStream_ConcurrentCloseCancel(t *testing.T) {
 }
 
 func TestStream_Control(t *testing.T) {
-	st := New(context.Background(), 0, drpcwire.NewWriter(io.Discard, 0))
+	st := New(t.Context(), 0, drpcwire.NewWriter(io.Discard, 0))
 
 	// N.B. the stream will return nil on any HandlePacket calls after the
 	// stream has been terminated for any reason, including if an invalid

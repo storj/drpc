@@ -22,7 +22,7 @@ type Tracker struct {
 // NewTracker creates a new tracker that inspects the provided TB to see if
 // tests have failed in any of its launched goroutines.
 func NewTracker(tb testing.TB) *Tracker {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tb.Context())
 	return &Tracker{
 		Context: ctx,
 		tb:      tb,

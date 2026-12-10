@@ -16,6 +16,10 @@ import (
 	"storj.io/drpc/drpcstream"
 )
 
+// benchCtx has no Done channel. Using b.Context would include the cost of
+// registering a cancellation callback for every call.
+var benchCtx = context.Background()
+
 var benchmarkImpl = &serviceImpl{
 	Method1Fn: func(ctx context.Context, in *In) (*Out, error) {
 		return asOut(in), nil
@@ -98,7 +102,7 @@ func benchmarkBoth(b *testing.B, fn func(b *testing.B, in *In, client Client)) {
 
 func BenchmarkUnitary(b *testing.B) {
 	benchmarkBoth(b, func(b *testing.B, in *In, client Client) {
-		ctx := context.Background()
+		ctx := benchCtx
 
 		b.SetBytes(int64(proto.Size(in)))
 		b.ReportAllocs()
@@ -113,7 +117,7 @@ func BenchmarkUnitary(b *testing.B) {
 
 func BenchmarkInputStream(b *testing.B) {
 	benchmarkBoth(b, func(b *testing.B, in *In, client Client) {
-		ctx := context.Background()
+		ctx := benchCtx
 
 		stream, err := client.Method2(ctx)
 		assert.NoError(b, err)
@@ -134,7 +138,7 @@ func BenchmarkInputStream(b *testing.B) {
 
 func BenchmarkOutputStream(b *testing.B) {
 	benchmarkBoth(b, func(b *testing.B, in *In, client Client) {
-		ctx := context.Background()
+		ctx := benchCtx
 
 		in.In = int64(b.N)
 		stream, err := client.Method3(ctx, in)
@@ -154,7 +158,7 @@ func BenchmarkOutputStream(b *testing.B) {
 
 func BenchmarkBidirectionalStream(b *testing.B) {
 	benchmarkBoth(b, func(b *testing.B, in *In, client Client) {
-		ctx := context.Background()
+		ctx := benchCtx
 
 		stream, err := client.Method4(ctx)
 		assert.NoError(b, err)

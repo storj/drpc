@@ -37,7 +37,7 @@ func TestTimeout(t *testing.T) {
 	})
 	defer func() { _ = man.Close() }()
 
-	_, _, err := man.NewServerStream(context.Background())
+	_, _, err := man.NewServerStream(t.Context())
 	assert.That(t, errors.Is(err, context.DeadlineExceeded))
 }
 
@@ -601,7 +601,7 @@ func TestWriteErrorCloses(t *testing.T) {
 	man := New(failWriteTransport{closed: make(chan struct{})})
 	defer func() { _ = man.Close() }()
 
-	stream, err := man.NewClientStream(context.Background(), "rpc")
+	stream, err := man.NewClientStream(t.Context(), "rpc")
 	assert.NoError(t, err)
 	assert.NoError(t, stream.RawWrite(drpcwire.KindInvoke, []byte("rpc")))
 	assert.Error(t, stream.RawFlush())
@@ -615,12 +615,12 @@ func TestWriteErrorReset(t *testing.T) {
 	man := New(failWriteTransport{closed: make(chan struct{}), err: reset})
 	defer func() { _ = man.Close() }()
 
-	stream, err := man.NewClientStream(context.Background(), "rpc")
+	stream, err := man.NewClientStream(t.Context(), "rpc")
 	assert.NoError(t, err)
 	assert.NoError(t, stream.RawWrite(drpcwire.KindInvoke, []byte("rpc")))
 	assert.Error(t, stream.RawFlush())
 
-	_, err = man.NewClientStream(context.Background(), "rpc")
+	_, err = man.NewClientStream(t.Context(), "rpc")
 	assert.That(t, drpc.ClosedError.Has(err))
 }
 
@@ -635,7 +635,7 @@ func TestSoftCancel_WriteError(t *testing.T) {
 		man := NewWithOptions(failWriteTransport{closed: make(chan struct{})}, opts)
 		defer func() { _ = man.Close() }()
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
 		stream, err := man.NewClientStream(ctx, "rpc")

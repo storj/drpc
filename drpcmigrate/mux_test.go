@@ -31,7 +31,7 @@ func TestMux(t *testing.T) {
 		return nil
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	lis := newFakeListener(
@@ -79,7 +79,7 @@ func TestMuxLoopClose(t *testing.T) {
 		}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	lis := newFakeListener(
@@ -131,7 +131,7 @@ func TestMuxLoopClose(t *testing.T) {
 func TestMuxAcceptError(t *testing.T) {
 	err := errs.New("problem")
 	mux := NewListenMux(newErrorListener(err), 0)
-	assert.Equal(t, mux.Run(context.Background()), err)
+	assert.Equal(t, mux.Run(t.Context()), err)
 }
 
 //

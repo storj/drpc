@@ -4,14 +4,13 @@
 package drpccache
 
 import (
-	"context"
 	"testing"
 
 	"github.com/zeebo/assert"
 )
 
 func TestWithContext(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	assert.Nil(t, FromContext(ctx))
 
 	cache := New()

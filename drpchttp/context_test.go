@@ -4,7 +4,6 @@
 package drpchttp
 
 import (
-	"context"
 	"testing"
 
 	"github.com/zeebo/assert"
@@ -14,7 +13,7 @@ import (
 
 func TestBuildContext(t *testing.T) {
 	{ // check all the edge cases
-		ctx, err := buildContext(context.Background(), []string{
+		ctx, err := buildContext(t.Context(), []string{
 			"key1=val1",         // basic
 			"key2_%3d=val2_%25", // encoded = and encoded %
 			"key3",              // no equals
@@ -42,7 +41,7 @@ func TestBuildContext(t *testing.T) {
 	}
 
 	{ // no entries associates no metadata
-		ctx, err := buildContext(context.Background(), nil)
+		ctx, err := buildContext(t.Context(), nil)
 		assert.NoError(t, err)
 		_, ok := drpcmetadata.Get(ctx)
 		assert.That(t, !ok)
@@ -58,7 +57,7 @@ func TestBuildContext(t *testing.T) {
 		"key=val%1x", // invalid hex in value in second byte
 	}
 	for _, entry := range cases {
-		_, err := buildContext(context.Background(), []string{entry})
+		_, err := buildContext(t.Context(), []string{entry})
 		assert.Error(t, err)
 	}
 }

@@ -31,7 +31,7 @@ func Main(ctx context.Context) error {
 
 	// confirm the http layer worked okay
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected http status %q", resp.StatusCode)
+		return fmt.Errorf("unexpected http status %d", resp.StatusCode)
 	}
 
 	// parse the response

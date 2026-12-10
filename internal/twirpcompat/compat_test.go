@@ -47,7 +47,7 @@ func TestCompat_Noop(t *testing.T) {
 			}
 
 			client := NewCompatServiceProtobufClient(srv.URL, http.DefaultClient)
-			_, err := client.NoopMethod(context.Background(), new(Empty))
+			_, err := client.NoopMethod(t.Context(), new(Empty))
 
 			if code == "" {
 				assert.NoError(t, err)
@@ -77,19 +77,19 @@ func TestCompat_Method(t *testing.T) {
 	client := NewCompatServiceProtobufClient(srv.URL, http.DefaultClient)
 
 	t.Run("empty", func(t *testing.T) {
-		resp, err := client.Method(context.Background(), new(Req))
+		resp, err := client.Method(t.Context(), new(Req))
 		assert.NoError(t, err)
 		assert.That(t, proto.Equal(resp, new(Resp)))
 	})
 
 	t.Run("data", func(t *testing.T) {
-		resp, err := client.Method(context.Background(), &Req{V: "hello world"})
+		resp, err := client.Method(t.Context(), &Req{V: "hello world"})
 		assert.NoError(t, err)
 		assert.That(t, proto.Equal(resp, &Resp{V: 11}))
 	})
 
 	t.Run("error", func(t *testing.T) {
-		resp, err := client.Method(context.Background(), &Req{V: "error"})
+		resp, err := client.Method(t.Context(), &Req{V: "error"})
 		var te twirp.Error
 		assert.That(t, errors.As(err, &te))
 		assert.Equal(t, twirp.InvalidArgument, te.Code())

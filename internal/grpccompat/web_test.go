@@ -22,7 +22,7 @@ func TestWebCompat_Simple(t *testing.T) {
 	}
 
 	testWebCompat(t, impl, func(t *testing.T, cli Client, ensure func(*Out, error)) {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
 		ensure(cli.Method1(ctx, in(5)))
@@ -51,7 +51,7 @@ func TestWebCompat_Streaming(t *testing.T) {
 
 	for i := int64(0); i < 3; i++ {
 		testWebCompat(t, impl, func(t *testing.T, cli Client, ensure func(*Out, error)) {
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 
 			stream, err := cli.Method3(ctx, in(i))

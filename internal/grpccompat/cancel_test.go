@@ -20,7 +20,7 @@ func TestCancel_ErrorAfterCancel(t *testing.T) {
 	}
 
 	testCompat(t, impl, func(t *testing.T, cli Client, ensure func(*Out, error)) {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
 		stream, err := cli.Method4(ctx)
@@ -40,7 +40,7 @@ func TestCancel_CancelAfterError(t *testing.T) {
 	}
 
 	testCompat(t, impl, func(t *testing.T, cli Client, ensure func(*Out, error)) {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
 		stream, err := cli.Method4(ctx)
@@ -65,7 +65,7 @@ func TestCancel_CancelAfterSuccess(t *testing.T) {
 	}
 
 	testCompat(t, impl, func(t *testing.T, cli Client, ensure func(*Out, error)) {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
 		stream, err := cli.Method4(ctx)

@@ -33,7 +33,7 @@ func TestCompatibility(t *testing.T) {
 }
 
 func testCombination(t *testing.T, client, server string) {
-	ctx := drpcctx.NewTracker(context.Background())
+	ctx := drpcctx.NewTracker(t.Context())
 	defer ctx.Wait()
 	defer ctx.Cancel()
 

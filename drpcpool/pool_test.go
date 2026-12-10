@@ -288,7 +288,7 @@ func TestPool_Capacity_SameKeyReuse(t *testing.T) {
 
 	blocked := make(chan struct{})
 	dials := 0
-	conn := pool.Get(context.Background(), "key", func(ctx context.Context, key string) (Conn, error) {
+	conn := pool.Get(t.Context(), "key", func(ctx context.Context, key string) (Conn, error) {
 		dials++
 		if dials == 1 {
 			return &callbackConn{UnblockedFn: func() <-chan struct{} { return blocked }}, nil
@@ -297,7 +297,7 @@ func TestPool_Capacity_SameKeyReuse(t *testing.T) {
 	})
 
 	for i := 0; i < 3; i++ {
-		assert.NoError(t, conn.Invoke(context.Background(), "", nil, nil, nil))
+		assert.NoError(t, conn.Invoke(t.Context(), "", nil, nil, nil))
 	}
 	assert.Equal(t, dials, 2)
 }

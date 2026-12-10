@@ -5,8 +5,9 @@ package drpcenc
 
 import "storj.io/drpc"
 
-// MarshalAppend calls enc.Marshal(msg) and returns the data appended to buf. If
-// enc implements MarshalAppend, that is called instead.
+// MarshalAppend appends the encoded message to buf. It uses
+// enc.MarshalAppend when available and falls back to enc.Marshal. Some
+// encodings return storage owned by msg when buf is empty. Only reuse buf.
 func MarshalAppend(msg drpc.Message, enc drpc.Encoding, buf []byte) (data []byte, err error) {
 	if ma, ok := enc.(interface {
 		MarshalAppend(buf []byte, msg drpc.Message) ([]byte, error)

@@ -97,6 +97,11 @@ type Handler interface {
 }
 
 // Encoding represents a way to marshal/unmarshal Message types.
+//
+// An Encoding may implement MarshalAppend(buf []byte, msg Message) ([]byte,
+// error) to append a message to buf. The caller may reuse buf across
+// streams, so neither msg nor the Encoding may retain it. Earlier versions
+// reused buf only within one stream.
 type Encoding interface {
 	// Marshal returns the encoded form of msg.
 	Marshal(msg Message) ([]byte, error)

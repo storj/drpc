@@ -19,6 +19,7 @@ import (
 	"storj.io/drpc/drpcenc"
 	"storj.io/drpc/drpcsignal"
 	"storj.io/drpc/drpcwire"
+	"storj.io/drpc/internal/drpcbuf"
 	"storj.io/drpc/internal/drpcopts"
 )
 
@@ -56,7 +57,7 @@ type Stream struct {
 	id   drpcwire.ID
 	wr   *drpcwire.Writer
 	pbuf packetBuffer
-	wbuf []byte
+	slot *[]byte // marshal buffer, returned to the pool once the stream finishes
 
 	mu inspectMutex // protects state transitions
 	// ctxHold says who makes the stream context done: ctxFinish when the
@@ -307,6 +308,14 @@ func (s *Stream) checkFinished() {
 			s.ctx.sig.Set(context.Canceled)
 		}
 		if s.sigs.fin.Set(nil) {
+			// A send that starts now sees term and leaves the slot alone.
+			if s.slot != nil {
+				if cap(*s.slot) > maxPooled {
+					*s.slot = nil
+				}
+				wbufPool.Put(s.slot)
+				s.slot = nil
+			}
 			s.log("FIN", func() string { return "" })
 			if s.fin != nil {
 				s.fin <- struct{}{}
@@ -500,6 +509,33 @@ func (s *Stream) RawRecv() (data []byte, err error) {
 // msg read/write
 //
 
+var wbufPool = sync.Pool{New: func() any { return new([]byte) }}
+
+// maxPooled bounds the marshal buffers shared between streams. A stream
+// keeps a larger encoder result for its own later sends, but drops it
+// when returning the slot.
+const maxPooled = 4 << 10
+
+// takeWbuf returns scratch for the next send.
+func (s *Stream) takeWbuf() []byte {
+	if s.slot == nil {
+		s.slot = wbufPool.Get().(*[]byte)
+	}
+	return *s.slot
+}
+
+// keepWbuf retains the encoder's output for the next send unless it is
+// part of msg or over MaximumBufferSize. A pooled size is always kept.
+func (s *Stream) keepWbuf(msg drpc.Message, data []byte) {
+	limit := s.opts.MaximumBufferSize
+	if limit > 0 {
+		limit = max(limit, maxPooled)
+	}
+	if drpcbuf.Reusable(msg, data, limit) {
+		*s.slot = data[:0]
+	}
+}
+
 // MsgSend marshals the message with the encoding, writes it, and flushes.
 func (s *Stream) MsgSend(msg drpc.Message, enc drpc.Encoding) (err error) {
 	s.flush.Do(func() {})
@@ -508,14 +544,25 @@ func (s *Stream) MsgSend(msg drpc.Message, enc drpc.Encoding) (err error) {
 	s.write.Lock()
 	defer s.write.Unlock()
 
-	wbuf, err := drpcenc.MarshalAppend(msg, enc, s.wbuf[:0])
+	// rawWriteLocked releases its references to the payload before
+	// returning, even with ManualFlush. The next send can safely reuse the
+	// buffer.
+	// A terminated stream may have returned its slot already. Otherwise it
+	// can't finish while we hold the write lock.
+	var buf []byte
+	reuse := !s.sigs.term.IsSet()
+	if reuse {
+		buf = s.takeWbuf()
+	}
+	data, err := drpcenc.MarshalAppend(msg, enc, buf[:0])
 	if err != nil {
 		return errs.Wrap(err)
 	}
-	if s.opts.MaximumBufferSize == 0 || len(wbuf) < s.opts.MaximumBufferSize {
-		s.wbuf = wbuf
+	err = s.rawWriteLocked(drpcwire.KindMessage, data)
+	if reuse {
+		s.keepWbuf(msg, data)
 	}
-	if err := s.rawWriteLocked(drpcwire.KindMessage, wbuf); err != nil {
+	if err != nil {
 		return err
 	}
 	if !s.opts.ManualFlush {

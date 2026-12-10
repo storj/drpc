@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"runtime"
 	"testing"
@@ -590,4 +591,198 @@ func TestStream_RecvAfterRemoteErrorWithBufferedWrite(t *testing.T) {
 	_, err := st.RawRecv()
 	assert.Error(t, err)
 	assert.Equal(t, err.Error(), "remote failure")
+}
+
+// Messages too large for the pool reuse the stream's buffer, also for a
+// smaller message afterwards. The pool isn't involved, so this holds under
+// the race detector too.
+func TestStream_LargeMessagesReuseBuffer(t *testing.T) {
+	st := New(t.Context(), 1, drpcwire.NewWriter(io.Discard, 0))
+	var large, small drpc.Message = make([]byte, 1<<20), make([]byte, 10)
+	assert.NoError(t, st.MsgSend(large, byteEncoding{}))
+	allocs := testing.AllocsPerRun(10, func() {
+		assert.NoError(t, st.MsgSend(large, byteEncoding{}))
+		assert.NoError(t, st.MsgSend(small, byteEncoding{}))
+	})
+	assert.Equal(t, allocs, 0.0)
+	assert.Equal(t, cap(*st.slot) < 2<<20, true)
+}
+
+type zeroCopyEncoding struct{ byteEncoding }
+
+func (zeroCopyEncoding) MarshalAppend(dst []byte, msg drpc.Message) ([]byte, error) {
+	if msg == nil {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if len(dst) == 0 {
+		return msg.([]byte), nil
+	}
+	return append(dst, msg.([]byte)...), nil
+}
+
+func TestStream_MsgSendPreservesInput(t *testing.T) {
+	st := New(t.Context(), 1, drpcwire.NewWriter(io.Discard, 0))
+	msg := []byte("bodytail")
+	assert.That(t, errors.Is(st.MsgSend(nil, zeroCopyEncoding{}), io.ErrUnexpectedEOF))
+	assert.NoError(t, st.MsgSend(msg[:4], zeroCopyEncoding{}))
+	assert.NoError(t, st.MsgSend([]byte("next"), byteEncoding{}))
+	assert.Equal(t, string(msg), "bodytail")
+}
+
+func TestStream_MsgSendBufferLimit(t *testing.T) {
+	st := NewWithOptions(t.Context(), 1, drpcwire.NewWriter(io.Discard, 0), Options{MaximumBufferSize: maxPooled})
+	assert.NoError(t, st.MsgSend(make([]byte, maxPooled+1), zeroCopyEncoding{}))
+	assert.That(t, cap(*st.slot) <= maxPooled)
+	assert.NoError(t, st.MsgSend(make([]byte, 2*maxPooled), byteEncoding{}))
+	assert.That(t, cap(*st.slot) <= maxPooled)
+}
+
+func TestStream_SmallSendAfterLarge(t *testing.T) {
+	for _, n := range []int{64 << 10, 1 << 20} {
+		st := New(t.Context(), 1, drpcwire.NewWriter(io.Discard, 0))
+		// A zero-copy result belongs to the message.
+		assert.NoError(t, st.MsgSend(make([]byte, n), zeroCopyEncoding{}))
+		assert.That(t, cap(*st.slot) <= maxPooled)
+		assert.NoError(t, st.MsgSend([]byte("end"), zeroCopyEncoding{}))
+		assert.That(t, cap(*st.slot) <= maxPooled)
+		// A copy is kept for the next send, whatever its size.
+		assert.NoError(t, st.MsgSend(make([]byte, n), byteEncoding{}))
+		assert.That(t, cap(*st.slot) >= n)
+		enc := new(trackingEncoding)
+		assert.NoError(t, st.MsgSend([]byte("end"), enc))
+		assert.Equal(t, enc.growths, 0)
+	}
+}
+
+// Steady-state sends with a warm pool.
+func BenchmarkStream_MsgSend(b *testing.B) {
+	for _, size := range []int{16, 2 << 10} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			st := New(b.Context(), 1, drpcwire.NewWriter(io.Discard, 4096))
+			var msg drpc.Message = make([]byte, size)
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := st.MsgSend(msg, byteEncoding{}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+type trackingEncoding struct {
+	byteEncoding
+	growths int
+}
+
+func (e *trackingEncoding) MarshalAppend(dst []byte, msg drpc.Message) ([]byte, error) {
+	if cap(dst) < len(msg.([]byte)) {
+		e.growths++
+	}
+	return append(dst, msg.([]byte)...), nil
+}
+
+func TestStream_MarshalBufferResize(t *testing.T) {
+	st := NewWithOptions(t.Context(), 1, drpcwire.NewWriter(io.Discard, 0), Options{MaximumBufferSize: 32 << 10})
+	for _, n := range []int{16 << 10, 16 << 10, 30 << 10, 33 << 10} {
+		assert.NoError(t, st.MsgSend(make([]byte, n), byteEncoding{}))
+	}
+	assert.Equal(t, cap(*st.slot), 32<<10)
+}
+
+func TestStream_VaryingMessageSizes(t *testing.T) {
+	data := make([]byte, 67000)
+	for name, size := range map[string]func(int) int{
+		"growing": func(i int) int { return 66000 + i },
+		"boundary": func(i int) int {
+			if i%2 == 0 {
+				return 4096
+			}
+			return 22
+		},
+		"alternating": func(i int) int {
+			if i%2 == 0 {
+				return 32 << 10
+			}
+			return 20
+		},
+		"pooled": func(i int) int { return 32000 + i },
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := New(t.Context(), 1, drpcwire.NewWriter(io.Discard, 0))
+			enc := new(trackingEncoding)
+			for i := range 128 {
+				assert.NoError(t, st.MsgSend(data[:size(i)], enc))
+			}
+			if enc.growths > 2 {
+				t.Fatalf("encoder grew its buffer %d times", enc.growths)
+			}
+		})
+	}
+}
+
+func TestStream_InterleavedBuffers(t *testing.T) {
+	for _, size := range []int{2048, 32 << 10} {
+		big := New(t.Context(), 1, drpcwire.NewWriter(io.Discard, 0))
+		small := NewWithOptions(t.Context(), 1, drpcwire.NewWriter(io.Discard, 0), Options{MaximumBufferSize: 512})
+		enc := new(trackingEncoding)
+		for range 64 {
+			assert.NoError(t, big.MsgSend(make([]byte, size), enc))
+			assert.NoError(t, small.MsgSend([]byte("msg"), byteEncoding{}))
+		}
+		assert.That(t, enc.growths <= 2)
+	}
+}
+
+func TestStream_DecreasingMessageSizes(t *testing.T) {
+	for _, size := range []int{2048, 16 << 10} {
+		st := New(t.Context(), 1, drpcwire.NewWriter(io.Discard, 0))
+		assert.NoError(t, st.MsgSend(make([]byte, 128<<10), byteEncoding{}))
+		enc := new(trackingEncoding)
+		msg := make([]byte, size)
+		for range 16 {
+			assert.NoError(t, st.MsgSend(msg, enc))
+		}
+		if enc.growths > 2 {
+			t.Errorf("encoder grew %d times for %d byte messages", enc.growths, size)
+		}
+	}
+}
+
+func TestStream_OversizePreservesScratch(t *testing.T) {
+	for _, limit := range []int{64 << 10, 128 << 10} {
+		st := NewWithOptions(t.Context(), 1, drpcwire.NewWriter(io.Discard, 0), Options{MaximumBufferSize: limit})
+		enc := new(trackingEncoding)
+		for range 8 {
+			assert.NoError(t, st.MsgSend(make([]byte, limit/2), enc))
+			assert.NoError(t, st.MsgSend(make([]byte, limit+1), byteEncoding{}))
+		}
+		assert.Equal(t, enc.growths, 1)
+		assert.That(t, cap(*st.slot) <= limit)
+	}
+}
+
+func BenchmarkStream_InterleavedBuffers(b *testing.B) {
+	for _, size := range []int{4096, 32 << 10} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			big, small := make([]byte, size), make([]byte, 22)
+			w1, w2 := drpcwire.NewWriter(io.Discard, 4096), drpcwire.NewWriter(io.Discard, 4096)
+			b.ReportAllocs()
+			for b.Loop() {
+				first := New(b.Context(), 1, w1)
+				second := first
+				if size > 4096 {
+					second = New(b.Context(), 1, w2)
+				}
+				for range 64 {
+					if err := first.MsgSend(big, byteEncoding{}); err != nil {
+						b.Fatal(err)
+					}
+					if err := second.MsgSend(small, byteEncoding{}); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
+	}
 }

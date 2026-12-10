@@ -767,3 +767,27 @@ func TestLargeFrameWritev(t *testing.T) {
 		t.Fatal("writev failure did not terminate the manager")
 	}
 }
+
+// NewServerStream must report the decode error and leave the reader able to
+// process the next invoke.
+func TestNewServerStreamBadMetadata(t *testing.T) {
+	cconn, sconn := net.Pipe()
+	defer func() { _ = cconn.Close() }()
+	man := New(sconn)
+	defer func() { _ = man.Close() }()
+
+	go func() {
+		wr := drpcwire.NewWriter(cconn, 0)
+		_ = wr.WritePacket(drpcwire.Packet{ID: drpcwire.ID{Stream: 1, Message: 1}, Kind: drpcwire.KindInvokeMetadata, Data: []byte{0xff}})
+		_ = wr.WritePacket(drpcwire.Packet{ID: drpcwire.ID{Stream: 1, Message: 2}, Kind: drpcwire.KindInvoke, Data: []byte("bad")})
+		_ = wr.Flush()
+	}()
+
+	_, _, err := man.NewServerStream(t.Context())
+	assert.Error(t, err)
+
+	stream, rpc, err := man.NewServerStream(t.Context())
+	assert.NoError(t, err)
+	assert.Equal(t, rpc, "bad")
+	assert.Equal(t, stream.ID(), uint64(1))
+}

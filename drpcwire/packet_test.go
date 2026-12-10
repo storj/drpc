@@ -19,3 +19,12 @@ func TestAppendParse(t *testing.T) {
 		assert.DeepEqual(t, got, exp)
 	}
 }
+
+func TestKnownPacketKinds(t *testing.T) {
+	for _, k := range []Kind{KindInvoke, KindInvokeMetadata, KindMessage, KindError, KindCancel, KindClose, KindCloseSend} {
+		assert.True(t, k.Known())
+	}
+	for _, k := range []Kind{0, 8, 63} {
+		assert.False(t, k.Known())
+	}
+}

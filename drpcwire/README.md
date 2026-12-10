@@ -180,6 +180,13 @@ const (
 )
 ```
 
+#### func (Kind) Known
+
+```go
+func (k Kind) Known() bool
+```
+Known reports whether k is a packet kind supported by this version.
+
 #### func (Kind) String
 
 ```go

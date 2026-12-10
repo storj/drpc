@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unique"
 
 	"github.com/zeebo/errs"
 
@@ -120,12 +121,12 @@ type Manager struct {
 	rd   *drpcwire.Reader
 	opts Options
 
-	sem     drpcsignal.Chan      // held by the active stream
-	sbuf    streamBuffer         // largest stream id created
-	pkts    chan drpcwire.Packet // channel for invoke packets
-	pdone   drpcsignal.Chan      // signals when a packets buffers can be reused
-	sfin    chan struct{}        // shared signal for stream finished
-	streams chan streamInfo      // channel to signal that a stream should start
+	sem     drpcsignal.Chan // held by the active stream
+	sbuf    streamBuffer    // largest stream id created
+	invokes chan invoke     // invokes read by manageReader
+	taken   chan struct{}   // NewServerStream took an invoke
+	sfin    chan struct{}   // shared signal for stream finished
+	streams chan streamInfo // channel to signal that a stream should start
 
 	sigs struct {
 		term   drpcsignal.Signal // set when the manager should start terminating
@@ -154,7 +155,8 @@ func NewWithOptions(tr drpc.Transport, opts Options) *Manager {
 		rd:   drpcwire.NewReaderWithOptions(tr, opts.Reader),
 		opts: opts,
 
-		pkts:    make(chan drpcwire.Packet),
+		invokes: make(chan invoke),
+		taken:   make(chan struct{}, 1),
 		sfin:    make(chan struct{}, 1),
 		streams: make(chan streamInfo),
 	}
@@ -174,10 +176,6 @@ func NewWithOptions(tr drpc.Transport, opts Options) *Manager {
 
 	// this semaphore controls the number of concurrent streams. it MUST be 1.
 	m.sem.Make(1)
-
-	// a buffer of size 1 allows the consumer of the packet to signal it is done
-	// without having to coordinate with the sender of the packet.
-	m.pdone.Make(1)
 
 	// set the internal stream options
 	drpcopts.SetStreamTransport(&m.opts.Stream.Internal, m.tr)
@@ -314,6 +312,10 @@ func (m *Manager) manageReader() {
 	var err error
 	var run int
 
+	// Only attach metadata to an invoke with the same stream ID.
+	var meta map[string]string
+	var metaID uint64
+
 	for !m.sigs.term.IsSet() {
 		// if we have a run of "small" packets, drop the buffer to release
 		// memory so that a burst of large packets does not cause eternally
@@ -356,13 +358,44 @@ func (m *Manager) manageReader() {
 				curr.Cancel(context.Canceled)
 			}
 
-			select {
-			case m.pkts <- pkt:
-				m.pdone.Recv()
+			// Decode metadata here to avoid waking NewServerStream twice.
+			// Pass decode errors through immediately so NewServerStream can
+			// report them.
+			var inv invoke
+			if pkt.Kind == drpcwire.KindInvokeMetadata {
+				meta, inv.err = drpcmetadata.Decode(pkt.Data)
+				metaID = pkt.ID.Stream
+				if inv.err == nil {
+					continue
+				}
+			} else {
+				inv.sid = pkt.ID.Stream
+				inv.rpc = pkt.Data
+				if metaID == pkt.ID.Stream {
+					inv.meta = meta
+				}
+				meta, metaID = nil, 0
+			}
 
+			select {
+			case m.invokes <- inv:
 			case <-m.sigs.term.Signal():
 				return
 			}
+
+			// Wait for NewServerStream to publish the stream before reusing
+			// the packet buffer. Reading ahead and waiting in sbuf.Wait was
+			// slower.
+			select {
+			case <-m.taken:
+			case <-m.sigs.term.Signal():
+				return
+			}
+
+		// Unknown controls may precede Invoke. Waiting for the stream
+		// would block the reader from ever seeing that Invoke.
+		case pkt.Control && !pkt.Kind.Known():
+			continue
 
 		// a non-invoke packet should be delivered to some stream so we wait for
 		// a new stream to be created and try again. like an invoke, we
@@ -403,6 +436,16 @@ func (m *Manager) newStream(ctx context.Context, sid uint64, kind, rpc string) (
 	case <-m.sigs.term.Signal():
 		return nil, m.sigs.term.Err()
 	}
+}
+
+// invoke carries a request and its metadata from manageReader to
+// NewServerStream, or a metadata decoding error. The reader can reuse the
+// storage for rpc as soon as NewServerStream signals taken.
+type invoke struct {
+	sid  uint64
+	rpc  []byte
+	meta map[string]string
+	err  error
 }
 
 // manageStreams reads from the streams channel for stream infos and runs the
@@ -671,8 +714,6 @@ func (m *Manager) NewServerStream(ctx context.Context) (stream *drpcstream.Strea
 		}
 	}()
 
-	var meta map[string]string
-	var metaID uint64
 	var timeoutCh <-chan time.Time
 
 	// set up the timeout on the context if necessary.
@@ -682,46 +723,33 @@ func (m *Manager) NewServerStream(ctx context.Context) (stream *drpcstream.Strea
 		timeoutCh = timer.C
 	}
 
-	for {
-		select {
-		case <-timeoutCh:
-			return nil, "", context.DeadlineExceeded
+	select {
+	case <-timeoutCh:
+		return nil, "", context.DeadlineExceeded
 
-		case <-ctx.Done():
-			return nil, "", ctx.Err()
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
 
-		case <-m.sigs.term.Signal():
-			return nil, "", m.sigs.term.Err()
+	case <-m.sigs.term.Signal():
+		return nil, "", m.sigs.term.Err()
 
-		case pkt := <-m.pkts:
-			switch pkt.Kind {
-			// keep track of any metadata being sent before an invoke so that we
-			// can include it if the stream id matches the eventual invoke.
-			case drpcwire.KindInvokeMetadata:
-				meta, err = drpcmetadata.Decode(pkt.Data)
-				m.pdone.Send()
+	case inv := <-m.invokes:
+		// Intern the RPC name before the reader reuses the packet buffer.
+		rpc = unique.Make(string(inv.rpc)).Value()
 
-				if err != nil {
-					return nil, "", err
-				}
-				metaID = pkt.ID.Stream
+		// A second invoke must be able to cancel this stream. If it arrives
+		// before publication, the reader and handler can each wait for the
+		// other.
+		defer func() { m.taken <- struct{}{} }()
 
-			case drpcwire.KindInvoke:
-				rpc = string(pkt.Data)
-				m.pdone.Send()
-
-				if metaID == pkt.ID.Stream {
-					ctx = drpcmetadata.AddPairs(ctx, meta)
-				}
-
-				stream, err := m.newStream(ctx, pkt.ID.Stream, "srv", rpc)
-				return stream, rpc, err
-
-			default:
-				// this should never happen, but defensive.
-				m.pdone.Send()
-			}
+		if inv.err != nil {
+			return nil, "", inv.err
 		}
+		if inv.meta != nil {
+			ctx = drpcmetadata.AddPairs(ctx, inv.meta)
+		}
+		stream, err := m.newStream(ctx, inv.sid, "srv", rpc)
+		return stream, rpc, err
 	}
 }
 

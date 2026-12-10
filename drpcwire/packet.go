@@ -38,6 +38,9 @@ const (
 	KindInvokeMetadata Kind = 7
 )
 
+// Known reports whether k is a packet kind supported by this version.
+func (k Kind) Known() bool { return KindInvoke <= k && k <= KindInvokeMetadata }
+
 //
 // packet id
 //

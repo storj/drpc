@@ -7,7 +7,7 @@
   outputs = { self, nixpkgs, flake-utils }:
     flake-utils.lib.eachDefaultSystem (system:
       with nixpkgs.legacyPackages.${system}; rec {
-        defaultPackage = buildGoModule rec {
+        defaultPackage = (buildGoModule.override { go = go_1_26; }) rec {
           name = "protoc-gen-go-drpc";
           src = builtins.path {
             path = ./.;
@@ -21,7 +21,7 @@
             ]));
           };
           subPackages = [ "cmd/protoc-gen-go-drpc" ];
-          vendorHash = "sha256-NMa9c+QIq9VEUQZqZ5X9fNbZDJT99q8XNCH2rRKyMzQ=";
+          vendorHash = "sha256-kOyz26HTMUWvZg+TkJ+AztoRe9WBJ1jzsMcqgvOIHtk=";
         };
 
         devShell =
@@ -52,7 +52,7 @@
               modRoot = "./cmd/protoc-gen-go";
             };
 
-            protoc-gen-gogo = buildGoPackage {
+            protoc-gen-gogo = buildGoModule {
               name = "protoc-gen-gogo";
               src = fetchFromGitHub {
                 owner = "gogo";
@@ -61,11 +61,11 @@
                 sha256 = "sha256-CoUqgLFnLNCS9OxKFS7XwjE17SlH6iL1Kgv+0uEK2zU=";
               };
               doCheck = false;
-              goPackagePath = "github.com/gogo/protobuf";
-              subPackages = [ "./protoc-gen-gogo" ];
+              vendorHash = "sha256-nOL2Ulo9VlOHAqJgZuHl7fGjz/WFAaWPdemplbQWcak=";
+              subPackages = [ "protoc-gen-gogo" ];
             };
 
-            protoc-gen-twirp = buildGoPackage {
+            protoc-gen-twirp = buildGoModule {
               name = "protoc-gen-twirp";
               src = fetchFromGitHub {
                 owner = "twitchtv";
@@ -73,9 +73,14 @@
                 rev = "v8.1.3";
                 sha256 = "sha256-p3gHVHGBHakOOQnJAuMK7vZumNXN15mOABuEHUG0wNs=";
               };
+              # it predates modules and builds from its dep vendor directory,
+              # which go accepts without a modules.txt only before go 1.14.
+              postPatch = ''
+                printf "module github.com/twitchtv/twirp\n\ngo 1.13\n" > go.mod
+              '';
               doCheck = false;
-              goPackagePath = "github.com/twitchtv/twirp";
-              subPackages = [ "./protoc-gen-twirp" ];
+              vendorHash = null;
+              subPackages = [ "protoc-gen-twirp" ];
             };
 
             stringer = buildGoModule {
@@ -91,7 +96,7 @@
               subPackages = [ "cmd/stringer" ];
             };
 
-            godocdown = buildGoPackage {
+            godocdown = buildGoModule {
               name = "godocdown";
               src = fetchFromGitHub {
                 owner = "robertkrimen";
@@ -99,9 +104,13 @@
                 rev = "0bfa0490548148882a54c15fbc52a621a9f50cbe";
                 sha256 = "sha256-5gGun9CTvI3VNsMudJ6zjrViy6Zk00NuJ4pZJbzY/Uk=";
               };
+              # it predates modules and imports only its own packages.
+              postPatch = ''
+                echo "module github.com/robertkrimen/godocdown" > go.mod
+              '';
               doCheck = false;
-              goPackagePath = "github.com/robertkrimen/godocdown";
-              subPackages = [ "./godocdown" ];
+              vendorHash = null;
+              subPackages = [ "godocdown" ];
             };
           };
         # the linters and checkers come from scripts/tools.mod: make lint
@@ -110,7 +119,7 @@
             buildInputs = [
               defaultPackage
 
-              go_1_24
+              go_1_26
               protobuf
               graphviz
               bash

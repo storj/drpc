@@ -18,6 +18,10 @@ docs:
 generate:
 	./scripts/run.sh '*' go generate ./...
 
+.PHONY: check-nix
+check-nix:
+	./scripts/check-nix.sh
+
 .PHONY: tools
 tools:
 	./scripts/tools.sh

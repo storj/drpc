@@ -12,14 +12,18 @@ library.
 ```go
 func Add(ctx context.Context, key, value string) context.Context
 ```
-Add associates a key/value pair on the context.
+Add copies ctx's metadata and sets key to value in the returned context.
+Consecutive calls retain only the latest map. Use AddPairs to set several keys
+with a single copy.
 
 #### func  AddPairs
 
 ```go
 func AddPairs(ctx context.Context, metadata map[string]string) context.Context
 ```
-AddPairs attaches metadata onto a context and return the context.
+AddPairs returns a context with a copy of ctx's metadata. The supplied entries
+take precedence. Both Add and AddPairs preserve other context values, deadlines
+and cancellation. If metadata is empty, AddPairs returns ctx unchanged.
 
 #### func  Decode
 
@@ -41,4 +45,7 @@ buffer.
 ```go
 func Get(ctx context.Context) (map[string]string, bool)
 ```
-Get returns all key/value pairs on the given context.
+Get returns the context's metadata map, or nil and false if absent. Changes
+affect subsequent calls to Get, Add and AddPairs on this context. Existing
+copies are independent. Callers must synchronize writes with other access to the
+map.

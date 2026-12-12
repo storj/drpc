@@ -5,16 +5,22 @@ package drpcmetadata
 
 import (
 	"context"
+	"maps"
 
 	"github.com/zeebo/errs"
 )
 
-// AddPairs attaches metadata onto a context and return the context.
+// AddPairs returns a context with a copy of ctx's metadata. The supplied
+// entries take precedence. Both Add and AddPairs preserve other context
+// values, deadlines and cancellation. If metadata is empty, AddPairs returns
+// ctx unchanged.
 func AddPairs(ctx context.Context, metadata map[string]string) context.Context {
-	for key, val := range metadata {
-		ctx = Add(ctx, key, val)
+	if len(metadata) == 0 {
+		return ctx
 	}
-	return ctx
+	merged := copyMetadata(ctx, len(metadata))
+	maps.Copy(merged, metadata)
+	return withMetadata(ctx, merged)
 }
 
 // Encode generates byte form of the metadata and appends it onto the passed in buffer.
@@ -50,18 +56,51 @@ func Decode(buf []byte) (map[string]string, error) {
 
 type metadataKey struct{}
 
-// Add associates a key/value pair on the context.
-func Add(ctx context.Context, key, value string) context.Context {
-	metadata, ok := Get(ctx)
-	if !ok {
-		metadata = make(map[string]string)
-		ctx = context.WithValue(ctx, metadataKey{}, metadata)
-	}
-	metadata[key] = value
-	return ctx
+type metadataContext struct {
+	context.Context
+	metadata map[string]string
 }
 
-// Get returns all key/value pairs on the given context.
+// Keep metadata out of logs, including Go-syntax formatting.
+func (ctx *metadataContext) String() string   { return "drpcmetadata.Context" }
+func (ctx *metadataContext) GoString() string { return ctx.String() }
+
+func (ctx *metadataContext) Value(key any) any {
+	if key == (metadataKey{}) {
+		return ctx.metadata
+	}
+	return ctx.Context.Value(key)
+}
+
+func withMetadata(ctx context.Context, metadata map[string]string) context.Context {
+	// Skip the previous map only when there are no intervening context
+	// values, deadlines or cancellation callbacks.
+	if parent, ok := ctx.(*metadataContext); ok {
+		ctx = parent.Context
+	}
+	return &metadataContext{Context: ctx, metadata: metadata}
+}
+
+func copyMetadata(ctx context.Context, extra int) map[string]string {
+	parent, _ := Get(ctx)
+	metadata := make(map[string]string, len(parent)+extra)
+	maps.Copy(metadata, parent)
+	return metadata
+}
+
+// Add copies ctx's metadata and sets key to value in the returned context.
+// Consecutive calls retain only the latest map. Use AddPairs to set several
+// keys with a single copy.
+func Add(ctx context.Context, key, value string) context.Context {
+	metadata := copyMetadata(ctx, 1)
+	metadata[key] = value
+	return withMetadata(ctx, metadata)
+}
+
+// Get returns the context's metadata map, or nil and false if absent.
+// Changes affect subsequent calls to Get, Add and AddPairs on this context.
+// Existing copies are independent. Callers must synchronize writes with
+// other access to the map.
 func Get(ctx context.Context) (map[string]string, bool) {
 	metadata, ok := ctx.Value(metadataKey{}).(map[string]string)
 	return metadata, ok

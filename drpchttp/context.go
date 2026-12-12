@@ -27,6 +27,10 @@ func Context(req *http.Request) (context.Context, error) {
 // buildContext adds key/value pairs in entries that are of the form
 // `urlencode(key)=urlencode(value)` to the passed in context.
 func buildContext(ctx context.Context, entries []string) (context.Context, error) {
+	if len(entries) == 0 {
+		return ctx, nil
+	}
+	metadata := make(map[string]string, len(entries))
 	for _, entry := range entries {
 		var key, value string
 		var err error
@@ -45,10 +49,10 @@ func buildContext(ctx context.Context, entries []string) (context.Context, error
 			return nil, err
 		}
 
-		ctx = drpcmetadata.Add(ctx, key, value)
+		metadata[key] = value
 	}
 
-	return ctx, nil
+	return drpcmetadata.AddPairs(ctx, metadata), nil
 }
 
 // unhex adds to the accumulator c the numeric value of the hex digit v

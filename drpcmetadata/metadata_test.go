@@ -4,7 +4,13 @@
 package drpcmetadata
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/zeebo/assert"
 )
@@ -75,4 +81,82 @@ func TestDecode(t *testing.T) {
 		assert.NoError(t, err)
 		assert.DeepEqual(t, metadata, map[string]string{"test": "a"})
 	})
+}
+
+func TestAddLeavesParent(t *testing.T) {
+	parent := Add(t.Context(), "parent", "1")
+
+	_ = Add(parent, "child", "2")
+	_ = AddPairs(parent, map[string]string{"pair": "3"})
+
+	metadata, _ := Get(parent)
+	assert.DeepEqual(t, metadata, map[string]string{"parent": "1"})
+}
+
+func TestAddDoesNotRetainPreviousMaps(t *testing.T) {
+	base := t.Context()
+	ctx := base
+	for i := range 100 {
+		ctx = Add(ctx, strconv.Itoa(i), "value")
+	}
+	assert.That(t, ctx.(*metadataContext).Context == base)
+	metadata, ok := Get(ctx)
+	assert.That(t, ok)
+	assert.Equal(t, len(metadata), 100)
+}
+
+func TestMetadataSnapshot(t *testing.T) {
+	t.Run("edits through Get reach new children", func(t *testing.T) {
+		parent := Add(t.Context(), "a", "original")
+		metadata, _ := Get(parent)
+		metadata["a"] = "edited"
+		got, _ := Get(Add(parent, "b", "2"))
+		assert.DeepEqual(t, got, map[string]string{"a": "edited", "b": "2"})
+		metadata["a"] = "later"
+		assert.DeepEqual(t, got, map[string]string{"a": "edited", "b": "2"})
+	})
+
+	t.Run("AddPairs with nil returns ctx", func(t *testing.T) {
+		ctx := Add(t.Context(), "a", "1")
+		assert.That(t, AddPairs(ctx, nil) == ctx)
+	})
+
+	t.Run("pairs are copied", func(t *testing.T) {
+		pairs := map[string]string{"b": "3"}
+		ctx := AddPairs(Add(t.Context(), "a", "1"), pairs)
+		pairs["b"] = "later"
+		got, _ := Get(ctx)
+		assert.DeepEqual(t, got, map[string]string{"a": "1", "b": "3"})
+	})
+
+	t.Run("children ignore later edits", func(t *testing.T) {
+		child := Add(t.Context(), "a", "1")
+		grandchild := Add(child, "b", "2")
+		got, _ := Get(child)
+		got["a"] = "child"
+		got, _ = Get(grandchild)
+		assert.DeepEqual(t, got, map[string]string{"a": "1", "b": "2"})
+	})
+
+	t.Run("keeps deadline, cancel and values", func(t *testing.T) {
+		type key struct{}
+		ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), key{}, "value"), time.Hour)
+		defer cancel()
+		child := AddPairs(Add(ctx, "a", "1"), map[string]string{"b": "2"})
+		assert.Equal(t, child.Value(key{}), "value")
+		want, _ := ctx.Deadline()
+		deadline, ok := child.Deadline()
+		assert.That(t, ok && deadline.Equal(want))
+		cancel()
+		assert.That(t, errors.Is(child.Err(), context.Canceled))
+	})
+}
+
+func TestMetadataFormatting(t *testing.T) {
+	ctx := Add(context.Background(), "trace", "demo-value")
+	for _, format := range []string{"%v", "%+v", "%#v"} {
+		if got := fmt.Sprintf(format, ctx); strings.Contains(got, "demo-value") {
+			t.Errorf("%s exposed metadata: %s", format, got)
+		}
+	}
 }

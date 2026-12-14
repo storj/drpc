@@ -58,7 +58,7 @@ func TestConn_InvokeFlushesSendClose(t *testing.T) {
 
 		// ensure that any later packets are dropped by writing one
 		// before closing the transport.
-		for i := 0; i < 5; i++ {
+		for range 5 {
 			_ = wr.WritePacket(drpcwire.Packet{
 				ID:   drpcwire.ID{Stream: pkt.ID.Stream, Message: 2},
 				Kind: drpcwire.KindCloseSend,

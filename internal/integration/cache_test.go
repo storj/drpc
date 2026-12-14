@@ -25,7 +25,7 @@ func TestCache(t *testing.T) {
 			if cache == nil {
 				return nil, errs.New("no cache associated with context")
 			}
-			cache.LoadOrCreate("value", func() interface{} { return 42 })
+			cache.LoadOrCreate("value", func() any { return 42 })
 			return &Out{Out: 123}, nil
 		},
 		Method2Fn: func(stream DRPCService_Method2Stream) error {

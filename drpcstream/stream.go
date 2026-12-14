@@ -151,7 +151,7 @@ type streamCtx struct {
 // Value checks for the drpc.Transport key and forwards if necessary.
 // We do this because using drpcctx to make a new context would cause
 // an extra allocation.
-func (s *streamCtx) Value(key interface{}) interface{} {
+func (s *streamCtx) Value(key any) any {
 	if s.tr != nil && key == (drpcctx.TransportKey{}) {
 		return s.tr
 	}

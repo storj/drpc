@@ -64,7 +64,7 @@ func (rc *randClient) execute(t *testing.T, wr *drpcwire.Writer, op byte) {
 
 		rc.id.incStream()
 
-		for i := 0; i < arg; i++ {
+		for range arg {
 			assert.NoError(t, wr.WriteFrame(drpcwire.Frame{
 				ID:   rc.id.incMessage(),
 				Kind: drpcwire.KindInvokeMetadata,

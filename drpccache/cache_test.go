@@ -51,8 +51,8 @@ func TestClear(t *testing.T) {
 }
 
 func TestLoadOrCreate(t *testing.T) {
-	f := func(val interface{}) func() interface{} {
-		return func() interface{} { return val }
+	f := func(val any) func() any {
+		return func() any { return val }
 	}
 
 	cache := New()
@@ -66,5 +66,5 @@ func TestLoadOrCreate(t *testing.T) {
 	assert.Equal(t, cache.Load("key1"), "key1")
 	assert.Nil(t, cache.Load("key2"))
 
-	cache.LoadOrCreate("key1", func() interface{} { panic("called") })
+	cache.LoadOrCreate("key1", func() any { panic("called") })
 }

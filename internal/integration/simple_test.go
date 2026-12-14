@@ -91,7 +91,7 @@ func TestConcurrent(t *testing.T) {
 
 	const N = 1000
 	errs := make(chan error)
-	for i := 0; i < N; i++ {
+	for range N {
 		ctx.Run(func(ctx context.Context) {
 			select {
 			case <-ctx.Done():
@@ -108,7 +108,7 @@ func TestConcurrent(t *testing.T) {
 			}
 		})
 	}
-	for i := 0; i < N; i++ {
+	for range N {
 		assert.NoError(t, <-errs)
 	}
 }
@@ -148,7 +148,7 @@ func TestServerStats(t *testing.T) {
 
 	stream, err := cli.Method3(ctx, in(3))
 	assert.NoError(t, err)
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		_, err := stream.Recv()
 		assert.NoError(t, err)
 	}
@@ -197,7 +197,7 @@ func TestClientStats(t *testing.T) {
 
 	stream, err := cli.Method3(ctx, in(3))
 	assert.NoError(t, err)
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		_, err := stream.Recv()
 		assert.NoError(t, err)
 	}

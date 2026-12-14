@@ -92,7 +92,7 @@ func (ts *twirpStream) Finish(err error) {
 		status = 500
 	}
 
-	data, err := json.MarshalIndent(map[string]interface{}{
+	data, err := json.MarshalIndent(map[string]any{
 		"code": code,
 		"msg":  err.Error(),
 	}, "", "    ")

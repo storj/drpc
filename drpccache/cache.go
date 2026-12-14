@@ -13,7 +13,7 @@ type cacheKey struct{}
 // Cache is a per stream cache.
 type Cache struct {
 	mu     sync.Mutex
-	values map[interface{}]interface{}
+	values map[any]any
 }
 
 // New returns a new cache.
@@ -42,7 +42,7 @@ func WithContext(parent context.Context, cache *Cache) context.Context {
 // init ensures that the values map exist.
 func (cache *Cache) init() {
 	if cache.values == nil {
-		cache.values = map[interface{}]interface{}{}
+		cache.values = map[any]any{}
 	}
 }
 
@@ -55,7 +55,7 @@ func (cache *Cache) Clear() {
 }
 
 // Store sets the value at a key.
-func (cache *Cache) Store(key, value interface{}) {
+func (cache *Cache) Store(key, value any) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 
@@ -64,7 +64,7 @@ func (cache *Cache) Store(key, value interface{}) {
 }
 
 // Load returns the value with the given key.
-func (cache *Cache) Load(key interface{}) interface{} {
+func (cache *Cache) Load(key any) any {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 
@@ -76,7 +76,7 @@ func (cache *Cache) Load(key interface{}) interface{} {
 }
 
 // LoadOrCreate returns the value with the given key.
-func (cache *Cache) LoadOrCreate(key interface{}, fn func() interface{}) interface{} {
+func (cache *Cache) LoadOrCreate(key any, fn func() any) any {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 

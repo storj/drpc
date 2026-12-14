@@ -38,7 +38,7 @@ func runClient(ctx context.Context, addr string) error {
 		if err != nil {
 			return errs.Wrap(err)
 		}
-		for i := 0; i < 5; i++ {
+		for range 5 {
 			if err := stream.Send(&servicedefs.In{In: 0}); err != nil {
 				return errs.Wrap(err)
 			}
@@ -56,7 +56,7 @@ func runClient(ctx context.Context, addr string) error {
 		if err != nil {
 			return errs.Wrap(err)
 		}
-		for i := 0; i < 7; i++ {
+		for range 7 {
 			_, err := stream.Recv()
 			if err != nil {
 				return errs.Wrap(err)
@@ -73,7 +73,7 @@ func runClient(ctx context.Context, addr string) error {
 		if err != nil {
 			return errs.Wrap(err)
 		}
-		for i := 0; i < 15; i++ {
+		for range 15 {
 			if err := stream.Send(&servicedefs.In{In: 0}); err != nil {
 				return errs.Wrap(err)
 			}
@@ -81,7 +81,7 @@ func runClient(ctx context.Context, addr string) error {
 		if err := stream.CloseSend(); err != nil {
 			return errs.Wrap(err)
 		}
-		for i := 0; i < 15; i++ {
+		for range 15 {
 			_, err := stream.Recv()
 			if err != nil {
 				return errs.Wrap(err)

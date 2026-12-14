@@ -60,7 +60,7 @@ func NewReaderWithOptions(r io.Reader, opts ReaderOptions) *Reader {
 // read calls Read on the underlying reader and ensures the the return
 // value is (>0, nil) or (0, err).
 func (r *Reader) read(p []byte) (n int, err error) {
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		if r.rerr != nil {
 			r.rerr, err = nil, r.rerr
 			return 0, err

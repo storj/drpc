@@ -33,7 +33,7 @@ HandleRPC handles the rpc that has been requested by the stream.
 #### func (*Mux) Register
 
 ```go
-func (m *Mux) Register(srv interface{}, desc drpc.Description) error
+func (m *Mux) Register(srv any, desc drpc.Description) error
 ```
 Register associates the RPCs described by the description in the server. It
 returns an error if there was a problem registering it.

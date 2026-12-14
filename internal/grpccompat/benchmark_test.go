@@ -83,7 +83,6 @@ func benchmarkBoth(b *testing.B, fn func(b *testing.B, in *In, client Client)) {
 		{"Med", &In{In: 1, Buf: make([]byte, 2<<10)}},
 		{"Large", &In{In: 1, Buf: make([]byte, 1<<20)}},
 	} {
-		size := size
 
 		b.Run(size.Name, func(b *testing.B) {
 			b.Run("GRPC", func(b *testing.B) {

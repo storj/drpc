@@ -10,24 +10,24 @@ import (
 
 type inspectMutex struct {
 	sync.Mutex
-	held uint32
+	held atomic.Uint32
 }
 
 func (m *inspectMutex) Lock() {
 	m.Mutex.Lock()
-	atomic.StoreUint32(&m.held, 1)
+	m.held.Store(1)
 }
 
 func (m *inspectMutex) TryLock() bool {
 	if m.Mutex.TryLock() {
-		atomic.StoreUint32(&m.held, 1)
+		m.held.Store(1)
 		return true
 	}
 	return false
 }
 
 func (m *inspectMutex) Unlock() {
-	atomic.StoreUint32(&m.held, 0)
+	m.held.Store(0)
 	m.Mutex.Unlock()
 }
 
@@ -38,5 +38,5 @@ func (m *inspectMutex) Unlock() {
 // returned from it is potentially stale and does not necessarily reflect the
 // current state of the mutex.
 func (m *inspectMutex) Unlocked() bool {
-	return atomic.LoadUint32(&m.held) == 0
+	return m.held.Load() == 0
 }

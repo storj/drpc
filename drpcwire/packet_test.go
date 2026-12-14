@@ -10,7 +10,7 @@ import (
 )
 
 func TestAppendParse(t *testing.T) {
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		exp := RandFrame()
 		rem, got, ok, err := ParseFrame(AppendFrame(nil, exp))
 		assert.NoError(t, err)

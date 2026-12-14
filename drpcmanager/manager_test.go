@@ -101,7 +101,7 @@ func TestUnblocked_SoftCancel(t *testing.T) {
 		defer tr.setReadOpen(true)
 		defer tr.setWriteOpen(true)
 
-		for i := 0; i < 10; i++ {
+		for i := range 10 {
 			func() {
 				subctx, cancel := context.WithCancel(ctx)
 				defer cancel()

@@ -18,7 +18,7 @@ import (
 
 // Writer is a helper to buffer and write packets and frames to an io.Writer.
 type Writer struct {
-	empty uint32
+	empty atomic.Uint32
 	w     io.Writer
 	size  int
 	mu    sync.Mutex
@@ -60,7 +60,7 @@ func (b *Writer) WritePacket(pkt Packet) (err error) {
 
 // Empty returns true if there are no bytes buffered in the writer.
 func (b *Writer) Empty() bool {
-	return atomic.LoadUint32(&b.empty) == 0
+	return b.empty.Load() == 0
 }
 
 // Reset clears any pending data in the buffer.
@@ -69,7 +69,7 @@ func (b *Writer) Reset() *Writer {
 	defer b.mu.Unlock()
 
 	b.buf = b.buf[:0]
-	atomic.StoreUint32(&b.empty, 0)
+	b.empty.Store(0)
 	return b
 }
 
@@ -83,14 +83,14 @@ func (b *Writer) WriteFrame(fr Frame) (err error) {
 		return b.err
 	}
 	if len(b.buf) == 0 {
-		atomic.StoreUint32(&b.empty, 1)
+		b.empty.Store(1)
 	}
 	b.buf = AppendFrame(b.buf, fr)
 	if len(b.buf) >= b.size {
 		b.log("FLUSH", func() string { return fmt.Sprintf("buffer: %d > %d", len(b.buf), b.size) })
 		_, b.err = b.w.Write(b.buf)
 		b.buf = b.buf[:0]
-		atomic.StoreUint32(&b.empty, 0)
+		b.empty.Store(0)
 	}
 	return b.err
 }
@@ -110,7 +110,7 @@ func (b *Writer) Flush() (err error) {
 		_, b.err = b.w.Write(b.buf)
 		b.log("FLUSH", func() string { return fmt.Sprintf("explicit: %d", len(b.buf)) })
 		b.buf = b.buf[:0]
-		atomic.StoreUint32(&b.empty, 0)
+		b.empty.Store(0)
 	}
 	return b.err
 }

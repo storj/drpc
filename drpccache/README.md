@@ -55,20 +55,20 @@ Clear clears the cache.
 #### func (*Cache) Load
 
 ```go
-func (cache *Cache) Load(key interface{}) interface{}
+func (cache *Cache) Load(key any) any
 ```
 Load returns the value with the given key.
 
 #### func (*Cache) LoadOrCreate
 
 ```go
-func (cache *Cache) LoadOrCreate(key interface{}, fn func() interface{}) interface{}
+func (cache *Cache) LoadOrCreate(key any, fn func() any) any
 ```
 LoadOrCreate returns the value with the given key.
 
 #### func (*Cache) Store
 
 ```go
-func (cache *Cache) Store(key, value interface{})
+func (cache *Cache) Store(key, value any)
 ```
 Store sets the value at a key.

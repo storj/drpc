@@ -28,7 +28,7 @@ type Transport interface {
 
 // Message is a protobuf message. It is expected to be used with an Encoding.
 // This exists so that one can use whatever protobuf library/runtime they want.
-type Message interface{}
+type Message any
 
 // Conn represents a client connection to a server.
 type Conn interface {
@@ -68,7 +68,7 @@ type Stream interface {
 }
 
 // Receiver is invoked by a server for a given RPC.
-type Receiver = func(srv interface{}, ctx context.Context, in1, in2 interface{}) (out Message, err error)
+type Receiver = func(srv any, ctx context.Context, in1, in2 any) (out Message, err error)
 
 // Description is the interface implemented by things that can be registered by
 // a Server.
@@ -79,14 +79,14 @@ type Description interface {
 	// Method returns the information about the nth method along with a handler
 	// to invoke it. The method interface that it returns is expected to be
 	// a method expression like `(*Type).HandlerName`.
-	Method(n int) (rpc string, encoding Encoding, receiver Receiver, method interface{}, ok bool)
+	Method(n int) (rpc string, encoding Encoding, receiver Receiver, method any, ok bool)
 }
 
 // Mux is a type that can have an implementation and a Description registered with it.
 type Mux interface {
 	// Register marks that the description should dispatch RPCs that it describes to
 	// the provided srv.
-	Register(srv interface{}, desc Description) error
+	Register(srv any, desc Description) error
 }
 
 // Handler handles streams and RPCs dispatched to it by a Server.

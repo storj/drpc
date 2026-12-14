@@ -12,7 +12,7 @@ import (
 )
 
 func TestSplit(t *testing.T) {
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		pkt, done, n := RandPacket(), false, rand.Intn(10)-1
 		if size := rand.Intn(100); size < len(pkt.Data) {
 			pkt.Data = pkt.Data[:size]

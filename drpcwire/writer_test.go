@@ -18,7 +18,7 @@ func TestWriter(t *testing.T) {
 			var got bytes.Buffer
 
 			wr := NewWriter(&got, size)
-			for i := 0; i < 1000; i++ {
+			for range 1000 {
 				fr := RandFrame()
 				exp = AppendFrame(exp, fr)
 				assert.NoError(t, wr.WriteFrame(fr))

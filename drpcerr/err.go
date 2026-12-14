@@ -13,7 +13,7 @@ const (
 
 // Code returns the error code associated with the error or 0 if none is.
 func Code(err error) uint64 {
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		prev := err
 		switch v := err.(type) { //nolint: errorlint // this is a custom unwrap loop
 		case interface{ Code() uint64 }:

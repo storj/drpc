@@ -239,7 +239,6 @@ func TestPool_Capacity_SameKey(t *testing.T) {
 			closed := make(chan int, len(tt.keys)+1)
 			blocked := make(chan struct{})
 			for i, key := range tt.keys {
-				i := i
 				pool.Put(key, &callbackConn{
 					CloseFn:     func() error { closed <- i; return nil },
 					UnblockedFn: func() <-chan struct{} { return blocked },
@@ -266,7 +265,6 @@ func TestPool_Capacity_SameKeyThenOther(t *testing.T) {
 
 	closed := make(chan string, 3)
 	for _, name := range []string{"first", "second", "other"} {
-		name := name
 		key := "key"
 		if name == "other" {
 			key = name
@@ -296,7 +294,7 @@ func TestPool_Capacity_SameKeyReuse(t *testing.T) {
 		return new(callbackConn), nil
 	})
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		assert.NoError(t, conn.Invoke(t.Context(), "", nil, nil, nil))
 	}
 	assert.Equal(t, dials, 2)
@@ -556,7 +554,7 @@ func BenchmarkPool(b *testing.B) {
 	conn := pool.Get(ctx, "key", func(ctx context.Context, key string) (Conn, error) { return uc, nil })
 
 	var streams []drpc.Stream
-	for i := 0; i < capacity; i++ {
+	for range capacity {
 		stream, _ := conn.NewStream(ctx, "", nil)
 		streams = append(streams, stream)
 	}

@@ -46,7 +46,7 @@ func TestLarge(t *testing.T) {
 	}
 
 	sender := func(send func(n int64) error) error {
-		for i := 0; i < 100; i++ {
+		for range 100 {
 			if err := send(int64(rand.Intn(4 << 15))); err != nil {
 				return err
 			}

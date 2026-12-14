@@ -59,7 +59,7 @@ func TestCancel(t *testing.T) {
 		stream, err := cli.Method2(ctx)
 		assert.NoError(t, err)
 
-		for i := 0; i < 10; i++ {
+		for range 10 {
 			assert.NoError(t, stream.Send(in(1)))
 		}
 
@@ -264,7 +264,7 @@ func TestCancelRepeatedPooled(t *testing.T) {
 	p := drpcpool.New[string, drpcpool.Conn](drpcpool.Options{
 		Capacity: 1,
 	})
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		ctx, cancel := context.WithCancel(tctx)
 		foo(ctx, p)
 		cancel()
@@ -326,7 +326,7 @@ func TestCancelPooledAtFinish(t *testing.T) {
 	// cancel each stream as it finishes. the pool only hands out a conn once
 	// the previous stream's context is done, so a conn taken from it must
 	// never have its transport closed by that cancel afterwards.
-	for i := 0; i < 2000; i++ {
+	for range 2000 {
 		ctx, cancel := context.WithCancel(tctx)
 		conn := p.Get(ctx, "key", func(ctx context.Context, key string) (drpcpool.Conn, error) {
 			return createRawConnection(t, server, tctx), nil
@@ -346,7 +346,7 @@ func TestCancelPooledAtFinish(t *testing.T) {
 func TestCancelDuringNewStream(t *testing.T) {
 	// cancel concurrently with NewStream, which mostly lands after the stream
 	// is created but before its invoke is written.
-	for i := 0; i < 300; i++ {
+	for range 300 {
 		func() {
 			ctx := drpctest.NewTracker(t)
 			defer ctx.Close()

@@ -18,7 +18,7 @@ func (m *Mux) HandleRPC(stream drpc.Stream, rpc string) (err error) {
 		return drpc.ProtocolError.New("unknown rpc: %q", rpc)
 	}
 
-	in := interface{}(stream)
+	in := any(stream)
 	if data.in1 != streamType {
 		msg, ok := reflect.New(data.in1.Elem()).Interface().(drpc.Message)
 		if !ok {

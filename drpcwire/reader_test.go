@@ -50,7 +50,7 @@ func TestReader(t *testing.T) {
 	}
 
 	megaFrames := make([]Frame, 0, 10*1024)
-	for i := 0; i < 10*1024; i++ {
+	for range 10 * 1024 {
 		megaFrames = append(megaFrames, f(KindMessage, 1, strings.Repeat("X", 1024), false, false))
 	}
 	megaFrames = append(megaFrames, f(KindMessage, 1, "", true, false))
@@ -201,7 +201,7 @@ func TestReaderRandomized(t *testing.T) {
 
 	mid := uint64(1)
 	done := false
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		buf = AppendFrame(buf, Frame{
 			ID:   ID{Stream: 1, Message: mid},
 			Data: get(rng.Intn(8192)),

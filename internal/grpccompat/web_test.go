@@ -37,7 +37,7 @@ func TestWebCompat_Streaming(t *testing.T) {
 			if in.In == 1 {
 				return errs.New("marker")
 			}
-			for i := int64(0); i < 5; i++ {
+			for i := range int64(5) {
 				if err := stream.Send(out(i)); err != nil {
 					return err
 				}
@@ -49,7 +49,7 @@ func TestWebCompat_Streaming(t *testing.T) {
 		},
 	}
 
-	for i := int64(0); i < 3; i++ {
+	for i := range int64(3) {
 		testWebCompat(t, impl, func(t *testing.T, cli Client, ensure func(*Out, error)) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -57,7 +57,7 @@ func TestWebCompat_Streaming(t *testing.T) {
 			stream, err := cli.Method3(ctx, in(i))
 			assert.NoError(t, err)
 
-			for i := 0; i < 6; i++ {
+			for range 6 {
 				ensure(stream.Recv())
 			}
 		})

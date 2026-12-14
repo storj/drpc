@@ -27,7 +27,7 @@ func TestVarint(t *testing.T) {
 			1<<63 - 1, 1 << 63, 1<<63 + 1,
 			1<<64 - 1,
 		}
-		for i := 0; i < 64; i++ {
+		for i := range 64 {
 			// val has i+1 lower bits set
 			vals = append(vals, (uint64(1)<<uint(i+1))-1)
 		}
@@ -47,7 +47,7 @@ func TestVarint(t *testing.T) {
 	})
 
 	t.Run("Round Trip Fuzz", func(t *testing.T) {
-		for i := 0; i < 10000; i++ {
+		for range 10000 {
 			val := RandUint64()
 			buf := AppendVarint(nil, val)
 			gotBuf, gotVal, ok, err := ReadVarint(buf)

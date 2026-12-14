@@ -52,13 +52,13 @@ func TestMux(t *testing.T) {
 	muxErrs := make(chan error, 1)
 	go func() { muxErrs <- mux.Run(ctx) }()
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		assert.NoError(t, <-lisErrs)
 	}
 
 	cancel()
 
-	for i := 0; i < 1; i++ {
+	for range 1 {
 		assert.NoError(t, <-muxErrs)
 	}
 }
@@ -100,7 +100,7 @@ func TestMuxLoopClose(t *testing.T) {
 
 	go func() { muxErr <- mux.Run(ctx) }()
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		select {
 		case <-processed:
 		case <-timeout.C:
@@ -118,7 +118,7 @@ func TestMuxLoopClose(t *testing.T) {
 		t.Fatal("test is timed out")
 	}
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		select {
 		case err := <-expectedErrs:
 			assert.Error(t, err)

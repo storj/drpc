@@ -249,7 +249,7 @@ func TestStream_CorkUntilFirstRead(t *testing.T) {
 
 		assert.Equal(t, buf.String(), "\x05\x00\x01\x05write")
 	}
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		run()
 	}
 }
@@ -300,7 +300,7 @@ func TestStream_PacketBufferReuse(t *testing.T) {
 		})
 	}
 
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		run()
 	}
 }

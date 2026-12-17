@@ -26,7 +26,8 @@ type Options struct {
 	Log func(error)
 
 	// CollectStats controls whether the server should collect stats on the
-	// rpcs it serves.
+	// rpcs it serves. Clients choose the rpc names, so names longer than 256
+	// bytes or past the first 1024 are counted together under the empty name.
 	CollectStats bool
 }
 ```

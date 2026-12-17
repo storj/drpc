@@ -4,7 +4,9 @@
 package drpcserver
 
 import (
+	"fmt"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/zeebo/assert"
@@ -46,3 +48,23 @@ type temporaryError struct{}
 func (temporaryError) Error() string   { return "temporary error" }
 func (temporaryError) Timeout() bool   { return false }
 func (temporaryError) Temporary() bool { return true }
+
+// A client can't make the server keep stats for unbounded rpc names.
+func TestServer_StatsBounded(t *testing.T) {
+	srv := NewWithOptions(nil, Options{CollectStats: true})
+	for i := range maxStatsRPCs + 10 {
+		srv.getStats(fmt.Sprint(i))
+	}
+	assert.Equal(t, len(srv.Stats()), maxStatsRPCs+1)
+}
+
+// Long names share the overflow entry, so a client can't pin large keys.
+func TestServer_StatsLongName(t *testing.T) {
+	srv := NewWithOptions(nil, Options{CollectStats: true})
+	srv.getStats(strings.Repeat("x", maxStatsRPCLen))
+	srv.getStats(strings.Repeat("y", maxStatsRPCLen+1))
+	stats := srv.Stats()
+	assert.Equal(t, len(stats), 2)
+	_, ok := stats[""]
+	assert.That(t, ok)
+}

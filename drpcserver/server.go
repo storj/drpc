@@ -31,7 +31,8 @@ type Options struct {
 	Log func(error)
 
 	// CollectStats controls whether the server should collect stats on the
-	// rpcs it serves.
+	// rpcs it serves. Clients choose the rpc names, so names longer than 256
+	// bytes or past the first 1024 are counted together under the empty name.
 	CollectStats bool
 }
 
@@ -77,12 +78,23 @@ func (s *Server) Stats() map[string]drpcstats.Stats {
 	return stats
 }
 
+// maxStatsRPCs and maxStatsRPCLen bound the stats a client can make the
+// server keep, in entries and in bytes per name.
+const (
+	maxStatsRPCs   = 1024
+	maxStatsRPCLen = 256
+)
+
 // getStats returns the drpcopts.Stats struct for the given rpc.
 func (s *Server) getStats(rpc string) *drpcstats.Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	stats := s.stats[rpc]
+	if stats == nil && (len(s.stats) >= maxStatsRPCs || len(rpc) > maxStatsRPCLen) {
+		rpc = ""
+		stats = s.stats[rpc]
+	}
 	if stats == nil {
 		stats = new(drpcstats.Stats)
 		s.stats[rpc] = stats

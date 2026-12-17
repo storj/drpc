@@ -43,7 +43,7 @@ var benchmarkImpl = &serviceImpl{
 		out := asOut(in)
 		out.Out = 1
 
-		for i := int64(0); i < in.In; i++ {
+		for range in.In {
 			err := stream.Send(out)
 			if err != nil {
 				return err
@@ -107,7 +107,7 @@ func BenchmarkUnitary(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 
-		for i := 0; i < b.N; i++ {
+		for range b.N {
 			_, err := client.Method1(ctx, in)
 			assert.NoError(b, err)
 		}
@@ -125,7 +125,7 @@ func BenchmarkInputStream(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 
-		for i := 0; i < b.N; i++ {
+		for range b.N {
 			err = stream.Send(in)
 			assert.NoError(b, err)
 		}
@@ -147,7 +147,7 @@ func BenchmarkOutputStream(b *testing.B) {
 		b.ResetTimer()
 
 		var out *Out
-		for i := 0; i < b.N; i++ {
+		for range b.N {
 			out, err = stream.Recv()
 			assert.NoError(b, err)
 		}
@@ -166,7 +166,7 @@ func BenchmarkBidirectionalStream(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 
-		for i := 0; i < b.N; i++ {
+		for range b.N {
 			err = stream.Send(in)
 			assert.NoError(b, err)
 

@@ -43,7 +43,7 @@ func BenchmarkMarshalAppend(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		buf, err = drpcenc.MarshalAppend(msg, Encoding, buf[:0])
 		if err != nil {
 			b.Fatal(err)

@@ -182,7 +182,7 @@ func testWebCompat(t *testing.T, impl *serviceImpl, fn testFunc) {
 	defer close()
 	results = append(results, collectResults(t, drpcWrapper{drpcClient}, fn))
 
-	for i := 0; i < len(results); i++ {
+	for i := range results {
 		t.Log(i, results[i])
 		if i > 0 {
 			assert.That(t, allResultsEqual(results[i-1], results[i]))

@@ -15,14 +15,17 @@ linters:
     - asasalint                # finds accidentally not passing []any with ...
     - bidichk                  # find dangerous bidi unicode symbols
     - bodyclose                # find unclosed http response bodies
+    - copyloopvar              # finds unnecessary loop variable copies
     - dogsled                  # checks for too many ignored arguments
     - durationcheck            # verifies whether durations are multiplied, usually a mistake
     - err113                   # check error expressions
     - errorlint                # finds misuses of errors
+    - exptostd                 # finds golang.org/x/exp functions that have std replacements
     - gocheckcompilerdirectives # checks that compiler directives are valid
     - gocritic                 # checks for style, performance issues, and common programming errors
     - goprintffuncname         # checks that printf-like functions are named with `f` at the end
     - importas                 # verify that imports are consistent
+    - intrange                 # finds loops that could use range over int
     - loggercheck              # checks for proper key-value pairs in logging libraries
     - makezero                 # verifies that slices use defaults
     - mirror                   # ensures we use correct method for bytes or strings
@@ -41,9 +44,6 @@ linters:
 
   disable:
     # ideally we would enable this, but the code needs fixing
-    - copyloopvar              # code still need to be compatible with older Go
-    - exptostd                 # code still need to be compatible with older Go
-    - intrange                 # code still need to be compatible with older Go
     - musttag                  # checks that structs have json annotations, code needs non-trivial fixes
     - gosec                    # needs tweaking
     # disabled, because they are not a good fit for Storj

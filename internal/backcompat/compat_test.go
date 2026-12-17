@@ -22,7 +22,6 @@ import (
 func TestCompatibility(t *testing.T) {
 	for _, client := range []string{"old", "new"} {
 		for _, server := range []string{"old", "new"} {
-			client, server := client, server
 			t.Run(fmt.Sprintf("%s_client_%s_server", client, server), func(t *testing.T) {
 				testCombination(t,
 					fmt.Sprintf("./%sservice", client),

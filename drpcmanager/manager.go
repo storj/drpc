@@ -421,86 +421,82 @@ func (m *Manager) cancelOutcome(busy bool, err error) {
 // lets a dead transport still be torn down, so it is preserved here by polling
 // with backoff instead of waiting. The attempts, the first one included, run in
 // their own goroutine so that a cancel write that stalls still cannot outlive
-// the grace period: on expiry busy is reported, the caller terminates the
-// transport, and the stalled write is unblocked.
+// the grace period, or softCancelWriteTimeout without one: on expiry busy is
+// reported, the caller terminates the transport, and the stalled write is
+// unblocked.
 func (m *Manager) sendCancel(ctx context.Context, stream *drpcstream.Stream) (busy bool, err error) {
 	defer func() { m.cancelOutcome(busy, err) }()
 
-	if m.opts.SoftCancelGrace <= 0 {
-		// a concurrent send still hard cancels immediately, but the cancel
-		// write itself runs in its own goroutine: a remote that stopped
-		// reading would otherwise block it, and this goroutine, forever.
-		type attempt struct {
-			busy bool
-			err  error
-		}
-		result := make(chan attempt, 1)
-		go func() {
-			busy, err := stream.SendCancel(ctx.Err())
-			result <- attempt{busy, err}
-		}()
+	grace := m.opts.SoftCancelGrace > 0
+	timeout := m.opts.SoftCancelGrace
+	var term <-chan struct{}
+	if grace {
+		// the transport may go away while we wait, so there is nothing
+		// left to preserve by waiting. without grace, a failed cancel
+		// write terminates the manager and reports its own error.
+		term = m.sigs.term.Signal()
 
-		timeout := time.NewTimer(softCancelWriteTimeout)
-		defer timeout.Stop()
-
-		select {
-		case a := <-result:
-			return a.busy, a.err
-		case <-timeout.C:
-			return true, nil
-		}
+		// stop new sends from starting so that only the send already in
+		// flight has to finish. otherwise a caller sending back to back
+		// would keep retaking the write lock and the grace would almost
+		// always elapse.
+		stream.StopWrites(ctx.Err())
+	} else {
+		// a concurrent send still hard cancels immediately, but a remote
+		// that stopped reading must not block the cancel write forever.
+		timeout = softCancelWriteTimeout
 	}
-
-	// stop new sends from starting so that only the send already in flight
-	// has to finish. otherwise a caller sending back to back would keep
-	// retaking the write lock and the grace would almost always elapse.
-	stream.StopWrites(ctx.Err())
 
 	stop := make(chan struct{})
 	defer close(stop)
 
-	result := make(chan error, 1)
-	go func() { result <- retryCancel(ctx, stream, stop) }()
+	type attempt struct {
+		busy bool
+		err  error
+	}
+	result := make(chan attempt, 1)
+	go func() {
+		busy, err := retryCancel(ctx, stream, grace, stop)
+		result <- attempt{busy, err}
+	}()
 
-	grace := time.NewTimer(m.opts.SoftCancelGrace)
-	defer grace.Stop()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 
 	select {
-	case err := <-result:
-		return false, err
+	case a := <-result:
+		return a.busy, a.err
 
-	case <-grace.C:
+	case <-timer.C:
 		return true, nil
 
-	case <-m.sigs.term.Signal():
-		// the transport is already going away, so there is nothing left to
-		// preserve by waiting.
+	case <-term:
 		return true, nil
 	}
 }
 
-// retryCancel calls SendCancel, with backoff between attempts, until it is no
-// longer busy or stop is closed.
-func retryCancel(ctx context.Context, stream *drpcstream.Stream, stop <-chan struct{}) error {
+// retryCancel calls SendCancel until it is no longer busy. With retry, it
+// backs off between attempts until stop is closed; otherwise it makes one.
+func retryCancel(ctx context.Context, stream *drpcstream.Stream, retry bool, stop <-chan struct{}) (bool, error) {
 	delay := softCancelMinBackoff
-	retry := time.NewTimer(delay)
-	defer retry.Stop()
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 
 	for {
-		if busy, err := stream.SendCancel(ctx.Err()); err != nil || !busy {
-			return err
+		if busy, err := stream.SendCancel(ctx.Err()); err != nil || !busy || !retry {
+			return busy, err
 		}
 
 		select {
 		case <-stop:
-			return nil
-		case <-retry.C:
+			return true, nil
+		case <-timer.C:
 		}
 
 		if delay *= 2; delay > softCancelMaxBackoff {
 			delay = softCancelMaxBackoff
 		}
-		retry.Reset(delay)
+		timer.Reset(delay)
 	}
 }
 

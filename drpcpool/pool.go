@@ -39,6 +39,7 @@ type Pool[K comparable, V Conn] struct {
 	mu      sync.Mutex
 	entries map[K]*list[K, V]
 	order   list[K, V]
+	closed  bool
 }
 
 // New constructs a new Pool with the provided Options.
@@ -56,11 +57,13 @@ func (p *Pool[K, V]) log(what string, cb func() string) {
 }
 
 // Close evicts all entries from the Pool's cache, closing them and returning all
-// of the combined errors from closing.
+// of the combined errors from closing. Connections put back afterwards, such
+// as by streams that finish later, are closed instead of cached.
 func (p *Pool[K, V]) Close() (err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	p.closed = true
 	var eg errs.Group
 	for ent := p.order.head; ent != nil; ent = ent.global.next {
 		ent.gone = true
@@ -170,6 +173,11 @@ func (p *Pool[K, V]) Put(key K, val V) {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
+	if p.closed {
+		_ = val.Close()
+		return
+	}
 
 	local := p.entries[key]
 	if local == nil {

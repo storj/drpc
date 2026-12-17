@@ -72,7 +72,8 @@ New constructs a new Pool with the provided Options.
 func (p *Pool[K, V]) Close() (err error)
 ```
 Close evicts all entries from the Pool's cache, closing them and returning all
-of the combined errors from closing.
+of the combined errors from closing. Connections put back afterwards, such as by
+streams that finish later, are closed instead of cached.
 
 #### func (*Pool[K, V]) Get
 

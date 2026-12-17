@@ -333,6 +333,12 @@ func TestPool_ExpirationRace(t *testing.T) {
 			pool.Put("key", replacement)
 			pool.expireEntry(ent)
 
+			// A closed pool closes the replacement instead of caching it.
+			if tt.name == "close" {
+				assert.Equal(t, pool.order.count, 0)
+				assert.Equal(t, len(pool.entries), 0)
+				return
+			}
 			assert.Equal(t, pool.order.count, 1)
 			assert.Equal(t, pool.entries["key"].count, 1)
 
@@ -566,4 +572,16 @@ func BenchmarkPool(b *testing.B) {
 	for b.Loop() {
 		invoke(ctx, conn)
 	}
+}
+
+// A stream that finishes after Close must not put its connection back.
+func TestPool_PutAfterClose(t *testing.T) {
+	pool := New[string, Conn](Options{})
+	var closes int
+	uc := &callbackConn{CloseFn: func() error { closes++; return nil }}
+	assert.NoError(t, pool.Close())
+	pool.Put("key", uc)
+	assert.Equal(t, closes, 1)
+	_, ok := pool.Take("key")
+	assert.False(t, ok)
 }

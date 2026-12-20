@@ -46,7 +46,7 @@ func (l *listener) Accept() (conn net.Conn, err error) {
 // Any blocked Accept operations will be unblocked and return errors.
 func (l *listener) Close() error {
 	l.once.Do(func() {
-		l.err = Closed
+		l.err = ErrClosed
 		close(l.done)
 	})
 	return nil

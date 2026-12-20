@@ -11,8 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/zeebo/errs"
-
 	"storj.io/drpc"
 	"storj.io/drpc/drpcctx"
 	"storj.io/drpc/drpcdebug"
@@ -348,12 +346,9 @@ func (s *Stream) sendPacketLocked(kind drpcwire.Kind, control bool, data []byte)
 	s.log("SEND", fr.String)
 
 	if err := s.wr.WriteFrame(fr); err != nil {
-		return errs.Wrap(err)
+		return err
 	}
-	if err := s.wr.Flush(); err != nil {
-		return errs.Wrap(err)
-	}
-	return nil
+	return s.wr.Flush()
 }
 
 // terminateIfBothClosed is a helper to terminate the stream if both sides have
@@ -419,7 +414,7 @@ func (s *Stream) rawWriteLocked(kind drpcwire.Kind, data []byte) (err error) {
 		s.log("SEND", fr.String)
 
 		if err := s.wr.WriteFrame(fr); err != nil {
-			return s.checkCancelError(errs.Wrap(err))
+			return s.checkCancelError(err)
 		} else if fr.Done {
 			if kind == drpcwire.KindInvoke {
 				s.sigs.invoke.Set(nil)
@@ -459,7 +454,7 @@ func (s *Stream) rawFlushLocked() (err error) {
 
 	s.log("FLUSH", func() string { return "" })
 
-	return s.checkCancelError(errs.Wrap(s.wr.Flush()))
+	return s.checkCancelError(s.wr.Flush())
 }
 
 func (s *Stream) checkRecvFlush() (err error) {
@@ -510,7 +505,7 @@ func (s *Stream) MsgSend(msg drpc.Message, enc drpc.Encoding) (err error) {
 
 	wbuf, err := drpcenc.MarshalAppend(msg, enc, s.wbuf[:0])
 	if err != nil {
-		return errs.Wrap(err)
+		return err
 	}
 	if s.opts.MaximumBufferSize == 0 || len(wbuf) < s.opts.MaximumBufferSize {
 		s.wbuf = wbuf

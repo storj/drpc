@@ -19,7 +19,9 @@ const (
 ```go
 func Code(err error) uint64
 ```
-Code returns the error code associated with the error or 0 if none is.
+Code returns the error code associated with the error or 0 if none is. It looks
+through wrapped errors, including each of the errors joined by errors.Join in
+order, and returns the first code it finds.
 
 #### func  WithCode
 

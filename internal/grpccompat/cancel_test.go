@@ -5,17 +5,17 @@ package grpccompat
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/zeebo/assert"
-	"github.com/zeebo/errs"
 )
 
 func TestCancel_ErrorAfterCancel(t *testing.T) {
 	impl := &serviceImpl{
 		Method4Fn: func(stream ServerMethod4Stream) error {
 			<-stream.Context().Done()
-			return errs.New("marker")
+			return errors.New("marker")
 		},
 	}
 
@@ -35,7 +35,7 @@ func TestCancel_ErrorAfterCancel(t *testing.T) {
 func TestCancel_CancelAfterError(t *testing.T) {
 	impl := &serviceImpl{
 		Method4Fn: func(stream ServerMethod4Stream) error {
-			return errs.New("marker")
+			return errors.New("marker")
 		},
 	}
 

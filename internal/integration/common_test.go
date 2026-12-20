@@ -5,6 +5,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"strconv"
@@ -12,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/zeebo/assert"
-	"github.com/zeebo/errs"
 
 	"storj.io/drpc/drpcconn"
 	"storj.io/drpc/drpcerr"
@@ -95,7 +95,7 @@ func (i impl) Method4(stream DRPCService_Method4Stream) error {
 var standardImpl = impl{
 	Method1Fn: func(ctx context.Context, in *In) (*Out, error) {
 		if in.In != 1 {
-			return nil, drpcerr.WithCode(errs.New("test"), uint64(in.In))
+			return nil, drpcerr.WithCode(errors.New("test"), uint64(in.In))
 		}
 
 		var out int64 = 1

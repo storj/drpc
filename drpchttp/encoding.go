@@ -10,12 +10,12 @@ import (
 	"errors"
 	"io"
 
-	"github.com/zeebo/errs"
-
 	"storj.io/drpc"
 )
 
 const maxSize = 4 << 20
+
+var errMessageTooLarge = errors.New("message too large")
 
 type (
 	marshalFunc   = func(msg drpc.Message, enc drpc.Encoding) ([]byte, error)
@@ -90,7 +90,7 @@ func grpcRead(r io.Reader) ([]byte, error) {
 	if tmp, err := readExactly(r, 5); err != nil {
 		return nil, err
 	} else if size := binary.BigEndian.Uint32(tmp[1:5]); size > maxSize {
-		return nil, errs.New("message too large")
+		return nil, errMessageTooLarge
 	} else if data, err := readExactly(r, uint64(size)); errors.Is(err, io.EOF) {
 		return nil, io.ErrUnexpectedEOF
 	} else if err != nil {
@@ -104,7 +104,7 @@ func twirpRead(r io.Reader) ([]byte, error) {
 	if data, err := io.ReadAll(io.LimitReader(r, maxSize)); err != nil {
 		return nil, err
 	} else if len(data) > maxSize {
-		return nil, errs.New("message too large")
+		return nil, errMessageTooLarge
 	} else {
 		return data, nil
 	}

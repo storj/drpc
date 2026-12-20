@@ -5,10 +5,10 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/zeebo/assert"
-	"github.com/zeebo/errs"
 
 	"storj.io/drpc/drpccache"
 	"storj.io/drpc/drpctest"
@@ -23,7 +23,7 @@ func TestCache(t *testing.T) {
 		Method1Fn: func(ctx context.Context, _ *In) (*Out, error) {
 			cache := drpccache.FromContext(ctx)
 			if cache == nil {
-				return nil, errs.New("no cache associated with context")
+				return nil, errors.New("no cache associated with context")
 			}
 			cache.LoadOrCreate("value", func() any { return 42 })
 			return &Out{Out: 123}, nil
@@ -31,7 +31,7 @@ func TestCache(t *testing.T) {
 		Method2Fn: func(stream DRPCService_Method2Stream) error {
 			cache := drpccache.FromContext(stream.Context())
 			if cache == nil {
-				return errs.New("no cache associated with context")
+				return errors.New("no cache associated with context")
 			}
 			value, _ := cache.Load("value").(int)
 			return stream.SendAndClose(&Out{Out: int64(value)})

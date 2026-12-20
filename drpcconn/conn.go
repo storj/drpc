@@ -9,8 +9,6 @@ import (
 	"io"
 	"sync"
 
-	"github.com/zeebo/errs"
-
 	"storj.io/drpc"
 	"storj.io/drpc/drpcenc"
 	"storj.io/drpc/drpcmanager"
@@ -117,7 +115,13 @@ func (c *Conn) Invoke(ctx context.Context, rpc string, enc drpc.Encoding, in, ou
 	if err != nil {
 		return err
 	}
-	defer func() { err = errs.Combine(err, stream.Close()) }()
+	defer func() {
+		if cerr := stream.Close(); err == nil {
+			err = cerr
+		} else if cerr != nil {
+			err = errors.Join(err, cerr)
+		}
+	}()
 
 	// we have to protect c.wbuf here even though the manager only allows one
 	// stream at a time because the stream may async close allowing another
@@ -182,7 +186,10 @@ func (c *Conn) NewStream(ctx context.Context, rpc string, enc drpc.Encoding) (_ 
 	}
 
 	if err := c.doNewStream(stream, rpc, metadata); err != nil {
-		return nil, errs.Combine(err, stream.Close())
+		if cerr := stream.Close(); cerr != nil {
+			err = errors.Join(err, cerr)
+		}
+		return nil, err
 	}
 
 	return stream, nil

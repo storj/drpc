@@ -5,16 +5,20 @@ package drpcmigrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"sync"
-
-	"github.com/zeebo/errs"
 )
 
+// ErrClosed is returned by routed listeners when the mux is closed.
+var ErrClosed = errors.New("listener closed")
+
 // Closed is returned by routed listeners when the mux is closed.
-var Closed = errs.New("listener closed")
+//
+// Deprecated: Use ErrClosed.
+var Closed = ErrClosed
 
 // ListenMux lets one multiplex a listener into different listeners based on the first
 // bytes sent on the connection.
@@ -132,7 +136,7 @@ func (m *ListenMux) monitorListener(prefix string, lis *listener) {
 			if m.err != nil {
 				lis.err = m.err
 			} else {
-				lis.err = Closed
+				lis.err = ErrClosed
 			}
 			close(lis.done)
 		})

@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/zeebo/assert"
-	"github.com/zeebo/errs"
 
 	"storj.io/drpc/drpctest"
 )
@@ -39,7 +38,7 @@ func TestLarge(t *testing.T) {
 		}
 		for _, v := range got {
 			if !valid(v) {
-				return errs.New("invalid data")
+				return errors.New("invalid data")
 			}
 		}
 		return nil
@@ -57,8 +56,8 @@ func TestLarge(t *testing.T) {
 	run := func(send func(n int64) error, recv func() (any, error), valid func(any) bool, close func() error) error {
 		ch := make(chan error, 2)
 		go func() { ch <- receiver(recv, valid) }()
-		go func() { ch <- errs.Combine(sender(send), close()) }()
-		return errs.Combine(<-ch, <-ch)
+		go func() { ch <- errors.Join(sender(send), close()) }()
+		return errors.Join(<-ch, <-ch)
 	}
 
 	//

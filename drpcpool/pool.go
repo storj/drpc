@@ -5,11 +5,10 @@ package drpcpool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
-
-	"github.com/zeebo/errs"
 
 	"storj.io/drpc/drpcdebug"
 )
@@ -64,16 +63,16 @@ func (p *Pool[K, V]) Close() (err error) {
 	defer p.mu.Unlock()
 
 	p.closed = true
-	var eg errs.Group
+	var errs []error
 	for ent := p.order.head; ent != nil; ent = ent.global.next {
 		ent.gone = true
-		eg.Add(p.closeEntry(ent))
+		errs = append(errs, p.closeEntry(ent))
 	}
 
 	p.entries = make(map[K]*list[K, V])
 	p.order = list[K, V]{}
 
-	return eg.Err()
+	return errors.Join(errs...)
 }
 
 // Get returns a new Conn that will use the provided dial function to create an

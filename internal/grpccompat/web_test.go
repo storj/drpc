@@ -5,17 +5,17 @@ package grpccompat
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/zeebo/assert"
-	"github.com/zeebo/errs"
 )
 
 func TestWebCompat_Simple(t *testing.T) {
 	impl := &serviceImpl{
 		Method1Fn: func(ctx context.Context, in *In) (*Out, error) {
 			if in.In == 5 {
-				return nil, errs.New("marker")
+				return nil, errors.New("marker")
 			}
 			return out(in.In), nil
 		},
@@ -35,7 +35,7 @@ func TestWebCompat_Streaming(t *testing.T) {
 	impl := &serviceImpl{
 		Method3Fn: func(in *In, stream ServerMethod3Stream) error {
 			if in.In == 1 {
-				return errs.New("marker")
+				return errors.New("marker")
 			}
 			for i := range int64(5) {
 				if err := stream.Send(out(i)); err != nil {
@@ -43,7 +43,7 @@ func TestWebCompat_Streaming(t *testing.T) {
 				}
 			}
 			if in.In == 2 {
-				return errs.New("marker")
+				return errors.New("marker")
 			}
 			return nil
 		},

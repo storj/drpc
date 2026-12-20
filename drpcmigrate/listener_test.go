@@ -4,6 +4,7 @@
 package drpcmigrate
 
 import (
+	"errors"
 	"net"
 	"testing"
 
@@ -33,7 +34,7 @@ func TestListener(t *testing.T) {
 
 	{ // ensure that accept after close returns the right error
 		c, err := lis.Accept()
-		assert.Equal(t, err, Closed)
+		assert.That(t, errors.Is(err, ErrClosed))
 		assert.Nil(t, c)
 	}
 }

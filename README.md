@@ -17,7 +17,7 @@ A drop-in, lightweight gRPC replacement.
 ## Highlights
 
 * Simple, at just a few thousand [lines of code](#lines-of-code).
-* [Small dependencies](./blob/main/go.mod). Only 3 requirements in go.mod, and 9 lines of `go mod graph`!
+* [Small dependencies](./blob/main/go.mod). Only 2 requirements in go.mod, and 7 lines of `go mod graph`!
 * Compatible. Works for many gRPC use-cases as-is!
 * [Fast](#benchmarks). DRPC has a lightning quick [wire format](https://github.com/storj/drpc/wiki/Docs:-Wire-protocol).
 * [Extensible](#external-packages). DRPC is transport agnostic, supports middleware, and is designed around interfaces.

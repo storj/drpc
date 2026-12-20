@@ -5,8 +5,7 @@ package drpcmetadata
 
 import (
 	"context"
-
-	"github.com/zeebo/errs"
+	"errors"
 )
 
 // AddPairs attaches metadata onto a context and return the context.
@@ -37,7 +36,7 @@ func Decode(buf []byte) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		} else if !ok {
-			return nil, errs.New("invalid data")
+			return nil, errors.New("invalid data")
 		}
 		if out == nil {
 			out = make(map[string]string)

@@ -4,9 +4,8 @@
 package drpcmux
 
 import (
+	"fmt"
 	"reflect"
-
-	"github.com/zeebo/errs"
 
 	"storj.io/drpc"
 )
@@ -45,7 +44,7 @@ func (m *Mux) Register(srv any, desc drpc.Description) error {
 	for i := range n {
 		rpc, enc, receiver, method, ok := desc.Method(i)
 		if !ok {
-			return errs.New("Description returned invalid method for index %d", i)
+			return fmt.Errorf("drpc.Description returned invalid method for index %d", i)
 		}
 		if err := m.registerOne(srv, rpc, enc, receiver, method); err != nil {
 			return err
@@ -64,14 +63,14 @@ func (m *Mux) registerOne(srv any, rpc string, enc drpc.Encoding, receiver drpc.
 		data.unitary = true
 		data.in1 = mt.In(2)
 		if !data.in1.Implements(messageType) {
-			return errs.New("input argument not a drpc message: %v", data.in1)
+			return fmt.Errorf("input argument not a drpc message: %v", data.in1)
 		}
 
 	// unitary input, stream output
 	case mt.NumIn() == 3:
 		data.in1 = mt.In(1)
 		if !data.in1.Implements(messageType) {
-			return errs.New("input argument not a drpc message: %v", data.in1)
+			return fmt.Errorf("input argument not a drpc message: %v", data.in1)
 		}
 		data.in2 = streamType
 
@@ -81,7 +80,7 @@ func (m *Mux) registerOne(srv any, rpc string, enc drpc.Encoding, receiver drpc.
 
 	// code gen bug?
 	default:
-		return errs.New("unknown method type: %v", mt)
+		return fmt.Errorf("unknown method type: %v", mt)
 	}
 
 	m.rpcs[rpc] = data

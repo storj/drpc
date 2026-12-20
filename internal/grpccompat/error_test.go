@@ -5,16 +5,16 @@ package grpccompat
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/zeebo/assert"
-	"github.com/zeebo/errs"
 )
 
 func TestError_ErrorPassedBack(t *testing.T) {
 	impl := &serviceImpl{
 		Method4Fn: func(stream ServerMethod4Stream) error {
-			return errs.New("marker")
+			return errors.New("marker")
 		},
 	}
 

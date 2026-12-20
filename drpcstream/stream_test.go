@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/zeebo/assert"
-	"github.com/zeebo/errs"
 
 	"storj.io/drpc"
 	"storj.io/drpc/drpctest"
@@ -33,8 +32,8 @@ func TestStream_StateTransitions(t *testing.T) {
 	checkErrs := func(t *testing.T, exp interface{}, got error) {
 		t.Helper()
 
-		if cl, ok := exp.(*errs.Class); ok {
-			assert.That(t, cl.Has(got))
+		if cl, ok := exp.(drpc.Class); ok {
+			assert.That(t, errors.Is(got, cl))
 		} else {
 			switch exp {
 			case any:
@@ -84,7 +83,7 @@ func TestStream_StateTransitions(t *testing.T) {
 
 		{ // recv close
 			Op:   func(st *Stream) error { return handlePacket(st, drpcwire.KindClose) },
-			Send: &drpc.ClosedError,
+			Send: drpc.ClosedError,
 			Recv: io.EOF,
 		},
 
@@ -213,7 +212,7 @@ func TestStream_Control(t *testing.T) {
 	assert.NoError(t, st.HandlePacket(drpcwire.Packet{Control: true}))
 
 	// an invalid packet is an error if the control bit it not set
-	assert.That(t, drpc.InternalError.Has(st.HandlePacket(drpcwire.Packet{})))
+	assert.That(t, errors.Is(st.HandlePacket(drpcwire.Packet{}), drpc.InternalError))
 }
 
 func TestStream_CorkUntilFirstRead(t *testing.T) {
@@ -582,7 +581,7 @@ func TestStream_RecvAfterRemoteErrorWithBufferedWrite(t *testing.T) {
 	// the write stays buffered, so the first receive has something to flush.
 	assert.NoError(t, st.RawWrite(drpcwire.KindMessage, []byte("unsent")))
 	assert.NoError(t, st.HandlePacket(drpcwire.Packet{
-		Data: drpcwire.MarshalError(errs.New("remote failure")),
+		Data: drpcwire.MarshalError(errors.New("remote failure")),
 		ID:   drpcwire.ID{Message: 1},
 		Kind: drpcwire.KindError,
 	}))

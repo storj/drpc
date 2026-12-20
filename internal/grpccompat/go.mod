@@ -5,7 +5,6 @@ go 1.26.0
 require (
 	github.com/improbable-eng/grpc-web v0.15.0
 	github.com/zeebo/assert v1.3.0
-	github.com/zeebo/errs v1.2.2
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 	storj.io/drpc v0.0.0-00010101000000-000000000000

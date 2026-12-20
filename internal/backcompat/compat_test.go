@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/zeebo/assert"
-	"github.com/zeebo/errs"
 
 	"storj.io/drpc/drpcctx"
 	"storj.io/drpc/drpcsignal"
@@ -84,12 +83,12 @@ func runTestServer(ctx context.Context, server string, addrCh chan string) (err 
 
 	rc, err := cmd.StdoutPipe()
 	if err != nil {
-		return errs.Wrap(err)
+		return err
 	}
 	defer func() { _ = rc.Close() }()
 
 	if err := cmd.Start(); err != nil {
-		return errs.Wrap(err)
+		return err
 	}
 	defer func() { _ = cmd.Process.Kill() }()
 
@@ -100,7 +99,7 @@ func runTestServer(ctx context.Context, server string, addrCh chan string) (err 
 
 	addr, err := bufio.NewReader(rc).ReadString('\n')
 	if err != nil {
-		return errs.Wrap(err)
+		return err
 	}
 	addrCh <- strings.TrimSpace(addr)
 
@@ -134,7 +133,7 @@ func runTestClient(ctx context.Context, client string, addrCh chan string) (err 
 	cmd.Dir = client
 
 	if err := cmd.Start(); err != nil {
-		return errs.Wrap(err)
+		return err
 	}
 	defer func() { _ = cmd.Process.Kill() }()
 

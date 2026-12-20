@@ -9,15 +9,22 @@ expected usage.
 ## Usage
 
 ```go
-var Closed = errs.New("listener closed")
+var Closed = ErrClosed
 ```
 Closed is returned by routed listeners when the mux is closed.
+
+Deprecated: Use ErrClosed.
 
 ```go
 var DRPCHeader = "DRPC!!!1"
 ```
 DRPCHeader is a header for DRPC connections to use. This is designed to not
 conflict with a headerless gRPC, HTTP, or TLS request.
+
+```go
+var ErrClosed = errors.New("listener closed")
+```
+ErrClosed is returned by routed listeners when the mux is closed.
 
 #### func  DialWithHeader
 

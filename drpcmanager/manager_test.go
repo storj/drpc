@@ -621,7 +621,7 @@ func TestWriteErrorReset(t *testing.T) {
 	assert.Error(t, stream.RawFlush())
 
 	_, err = man.NewClientStream(t.Context(), "rpc")
-	assert.That(t, drpc.ClosedError.Has(err))
+	assert.That(t, errors.Is(err, drpc.ClosedError))
 }
 
 // TestSoftCancel_WriteError checks that a cancel that fails to write is

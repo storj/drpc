@@ -6,10 +6,9 @@ package backcompat
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
-
-	"github.com/zeebo/errs"
 
 	"storj.io/drpc/drpcconn"
 	"storj.io/drpc/internal/backcompat/servicedefs"
@@ -18,7 +17,7 @@ import (
 func runClient(ctx context.Context, addr string) error {
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return errs.Wrap(err)
+		return err
 	}
 	defer func() { _ = conn.Close() }()
 
@@ -27,69 +26,69 @@ func runClient(ctx context.Context, addr string) error {
 	{ // check method 1
 		out, err := cli.Method1(ctx, &servicedefs.In{In: 10})
 		if err != nil {
-			return errs.Wrap(err)
+			return err
 		} else if out.Out != 10 {
-			return errs.New("invalid out value")
+			return errors.New("invalid out value")
 		}
 	}
 
 	{ // check method 2
 		stream, err := cli.Method2(ctx)
 		if err != nil {
-			return errs.Wrap(err)
+			return err
 		}
 		for range 5 {
 			if err := stream.Send(&servicedefs.In{In: 0}); err != nil {
-				return errs.Wrap(err)
+				return err
 			}
 		}
 		out, err := stream.CloseAndRecv()
 		if err != nil {
-			return errs.Wrap(err)
+			return err
 		} else if out.Out != 5 {
-			return errs.New("invalid out value")
+			return errors.New("invalid out value")
 		}
 	}
 
 	{ // check method 3
 		stream, err := cli.Method3(ctx, &servicedefs.In{In: 7})
 		if err != nil {
-			return errs.Wrap(err)
+			return err
 		}
 		for range 7 {
 			_, err := stream.Recv()
 			if err != nil {
-				return errs.Wrap(err)
+				return err
 			}
 		}
 		_, err = stream.Recv()
 		if !errors.Is(err, io.EOF) {
-			return errs.New("invalid last receive (method3): %w", err)
+			return fmt.Errorf("invalid last receive (method3): %w", err)
 		}
 	}
 
 	{ // check method 4
 		stream, err := cli.Method4(ctx)
 		if err != nil {
-			return errs.Wrap(err)
+			return err
 		}
 		for range 15 {
 			if err := stream.Send(&servicedefs.In{In: 0}); err != nil {
-				return errs.Wrap(err)
+				return err
 			}
 		}
 		if err := stream.CloseSend(); err != nil {
-			return errs.Wrap(err)
+			return err
 		}
 		for range 15 {
 			_, err := stream.Recv()
 			if err != nil {
-				return errs.Wrap(err)
+				return err
 			}
 		}
 		_, err = stream.Recv()
 		if !errors.Is(err, io.EOF) {
-			return errs.New("invalid last receive (method4): %w", err)
+			return fmt.Errorf("invalid last receive (method4): %w", err)
 		}
 	}
 

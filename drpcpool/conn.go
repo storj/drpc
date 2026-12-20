@@ -5,12 +5,13 @@ package drpcpool
 
 import (
 	"context"
-
-	"github.com/zeebo/errs"
+	"errors"
 
 	"storj.io/drpc"
 	"storj.io/drpc/drpcsignal"
 )
+
+var errConnClosed = errors.New("connection closed")
 
 // Conn is the type of connections that can be managed by the pool. Connections need to provide an
 // Unblocked function that can be used by the pool to skip connections that are still blocked on
@@ -51,7 +52,7 @@ func (p *poolConn[K, V]) Unblocked() <-chan struct{} { return closedCh }
 // connection into the pool after.
 func (p *poolConn[K, V]) Invoke(ctx context.Context, rpc string, enc drpc.Encoding, in drpc.Message, out drpc.Message) (err error) {
 	if closed(p.done.Get()) {
-		return errs.New("connection closed")
+		return errConnClosed
 	}
 
 	conn, ok := p.pool.Take(p.key)
@@ -73,7 +74,7 @@ func (p *poolConn[K, V]) Invoke(ctx context.Context, rpc string, enc drpc.Encodi
 // connection will be reused if possible.
 func (p *poolConn[K, V]) NewStream(ctx context.Context, rpc string, enc drpc.Encoding) (_ drpc.Stream, err error) {
 	if closed(p.done.Get()) {
-		return nil, errs.New("connection closed")
+		return nil, errConnClosed
 	}
 
 	conn, ok := p.pool.Take(p.key)

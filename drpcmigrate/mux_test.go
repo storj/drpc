@@ -5,13 +5,13 @@ package drpcmigrate
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"testing"
 	"time"
 
 	"github.com/zeebo/assert"
-	"github.com/zeebo/errs"
 )
 
 func TestMux(t *testing.T) {
@@ -129,7 +129,7 @@ func TestMuxLoopClose(t *testing.T) {
 }
 
 func TestMuxAcceptError(t *testing.T) {
-	err := errs.New("problem")
+	err := errors.New("problem")
 	mux := NewListenMux(newErrorListener(err), 0)
 	assert.Equal(t, mux.Run(t.Context()), err)
 }
@@ -157,7 +157,7 @@ func (fl *fakeListener) Accept() (c net.Conn, err error) {
 	}
 	if len(fl.conns) == 0 {
 		<-fl.done
-		return nil, Closed
+		return nil, ErrClosed
 	}
 	c, fl.conns = fl.conns[0], fl.conns[1:]
 	return c, nil

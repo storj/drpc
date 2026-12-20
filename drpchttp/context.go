@@ -5,10 +5,9 @@ package drpchttp
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
-
-	"github.com/zeebo/errs"
 
 	"storj.io/drpc/drpcmetadata"
 )
@@ -82,17 +81,17 @@ func unescape(s string) (string, error) {
 		switch s[i] {
 		case '%':
 			if i+2 >= uint(len(s)) {
-				return "", errs.New("error unescaping %q: sequence ends", s)
+				return "", fmt.Errorf("error unescaping %q: sequence ends", s)
 			}
 
 			c, ok := unhex(0, s[i+1], 16)
 			if !ok {
-				return "", errs.New("error unescaping %q: invalid hex digit", s)
+				return "", fmt.Errorf("error unescaping %q: invalid hex digit", s)
 			}
 
 			c, ok = unhex(c, s[i+2], 1)
 			if !ok {
-				return "", errs.New("error unescaping %q: invalid hex digit", s)
+				return "", fmt.Errorf("error unescaping %q: invalid hex digit", s)
 			}
 
 			_ = t.WriteByte(c)

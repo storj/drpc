@@ -5,11 +5,10 @@ package drpcserver
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"time"
-
-	"github.com/zeebo/errs"
 
 	"storj.io/drpc"
 	"storj.io/drpc/drpccache"
@@ -105,7 +104,11 @@ func (s *Server) getStats(rpc string) *drpcstats.Stats {
 // ServeOne serves a single set of rpcs on the provided transport.
 func (s *Server) ServeOne(ctx context.Context, tr drpc.Transport) (err error) {
 	man := drpcmanager.NewWithOptions(tr, s.opts.Manager)
-	defer func() { err = errs.Combine(err, man.Close()) }()
+	defer func() {
+		if cerr := man.Close(); cerr != nil {
+			err = errors.Join(err, cerr)
+		}
+	}()
 
 	cache := drpccache.New()
 	defer cache.Clear()
@@ -115,10 +118,10 @@ func (s *Server) ServeOne(ctx context.Context, tr drpc.Transport) (err error) {
 	for {
 		stream, rpc, err := man.NewServerStream(ctx)
 		if err != nil {
-			return errs.Wrap(err)
+			return err
 		}
 		if err := s.handleRPC(stream, rpc); err != nil {
-			return errs.Wrap(err)
+			return err
 		}
 	}
 }
@@ -160,7 +163,7 @@ func (s *Server) Serve(ctx context.Context, lis net.Listener) (err error) {
 				continue
 			}
 
-			return errs.Wrap(err)
+			return err
 		}
 
 		// TODO(jeff): connection limits?
@@ -177,7 +180,7 @@ func (s *Server) Serve(ctx context.Context, lis net.Listener) (err error) {
 func (s *Server) handleRPC(stream *drpcstream.Stream, rpc string) (err error) {
 	err = s.handler.HandleRPC(stream, rpc)
 	if err != nil {
-		return errs.Wrap(stream.SendError(err))
+		return stream.SendError(err)
 	}
-	return errs.Wrap(stream.CloseSend())
+	return stream.CloseSend()
 }

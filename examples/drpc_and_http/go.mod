@@ -8,6 +8,4 @@ require (
 	storj.io/drpc v0.0.17
 )
 
-require github.com/zeebo/errs v1.2.2 // indirect
-
 replace storj.io/drpc => ../..

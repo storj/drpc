@@ -13,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zeebo/errs"
-
 	"storj.io/drpc"
 	"storj.io/drpc/drpcerr"
 )
@@ -67,7 +65,7 @@ func (gws *grpcWebStream) MsgSend(msg drpc.Message, enc drpc.Encoding) (err erro
 	if err != nil {
 		return err
 	} else if len(data) >= maxSize {
-		return errs.New("message too large")
+		return errMessageTooLarge
 	} else if err := gws.gwp.framedWrite(gws.rw, 0, data); err != nil {
 		return err
 	} else if fl, ok := gws.rw.(http.Flusher); ok {

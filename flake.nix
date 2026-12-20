@@ -21,7 +21,7 @@
             ]));
           };
           subPackages = [ "cmd/protoc-gen-go-drpc" ];
-          vendorHash = "sha256-kOyz26HTMUWvZg+TkJ+AztoRe9WBJ1jzsMcqgvOIHtk=";
+          vendorHash = "sha256-qoLqRZz9KHBGMwqGJAHkGyXqyKeGucHm3UZhhKcxDU0=";
         };
 
         devShell =

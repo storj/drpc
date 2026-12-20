@@ -13,8 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zeebo/errs"
-
 	"storj.io/drpc"
 	"storj.io/drpc/drpcdebug"
 	"storj.io/drpc/drpcmetadata"
@@ -24,7 +22,7 @@ import (
 	"storj.io/drpc/internal/drpcopts"
 )
 
-var managerClosed = errs.Class("manager closed")
+var managerClosed = drpc.Class("manager closed")
 
 // Outcomes reported to the cancel callback when a soft cancel is attempted. They
 // distinguish the case that keeps the transport from the two that destroy it,

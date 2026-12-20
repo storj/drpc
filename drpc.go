@@ -6,16 +6,15 @@ package drpc
 import (
 	"context"
 	"io"
-
-	"github.com/zeebo/errs"
 )
 
-// These error classes represent some common errors that drpc generates.
+// These error classes represent some common errors that drpc generates. Use
+// errors.Is to check if an error is in one of them.
 var (
-	Error         = errs.Class("drpc")
-	InternalError = errs.Class("internal error")
-	ProtocolError = errs.Class("protocol error")
-	ClosedError   = errs.Class("closed")
+	Error         = Class("drpc")
+	InternalError = Class("internal error")
+	ProtocolError = Class("protocol error")
+	ClosedError   = Class("closed")
 )
 
 // Transport is an interface describing what is required for a drpc connection.

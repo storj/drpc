@@ -5,8 +5,8 @@ package drpcwire
 
 import (
 	"encoding/binary"
-
-	"github.com/zeebo/errs"
+	"errors"
+	"fmt"
 
 	"storj.io/drpc/drpcerr"
 )
@@ -21,7 +21,7 @@ func MarshalError(err error) []byte {
 // UnmarshalError unmarshals the marshaled error to one with a code.
 func UnmarshalError(data []byte) error {
 	if len(data) < 8 {
-		return errs.New("%s (drpcwire note: invalid error data)", data)
+		return fmt.Errorf("%s (drpcwire note: invalid error data)", data)
 	}
-	return drpcerr.WithCode(errs.New("%s", data[8:]), binary.BigEndian.Uint64(data[:8]))
+	return drpcerr.WithCode(errors.New(string(data[8:])), binary.BigEndian.Uint64(data[:8]))
 }

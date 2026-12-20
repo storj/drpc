@@ -6,8 +6,6 @@ package drpcmux
 import (
 	"reflect"
 
-	"github.com/zeebo/errs"
-
 	"storj.io/drpc"
 )
 
@@ -25,7 +23,7 @@ func (m *Mux) HandleRPC(stream drpc.Stream, rpc string) (err error) {
 			return drpc.InternalError.New("invalid rpc input type")
 		}
 		if err := stream.MsgRecv(msg, data.enc); err != nil {
-			return errs.Wrap(err)
+			return err
 		}
 		in = msg
 	}
@@ -33,7 +31,7 @@ func (m *Mux) HandleRPC(stream drpc.Stream, rpc string) (err error) {
 	out, err := data.receiver(data.srv, stream.Context(), in, stream)
 	switch {
 	case err != nil:
-		return errs.Wrap(err)
+		return err
 	case out != nil && !reflect.ValueOf(out).IsNil():
 		return stream.MsgSend(out, data.enc)
 	default:

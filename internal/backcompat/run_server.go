@@ -10,8 +10,6 @@ import (
 	"io"
 	"net"
 
-	"github.com/zeebo/errs"
-
 	"storj.io/drpc/drpcmux"
 	"storj.io/drpc/drpcserver"
 	"storj.io/drpc/internal/backcompat/servicedefs"
@@ -24,7 +22,7 @@ func runServer(ctx context.Context, addr string) error {
 	var lc net.ListenConfig
 	lis, err := lc.Listen(ctx, "tcp", addr)
 	if err != nil {
-		return errs.Wrap(err)
+		return err
 	}
 	defer func() { _ = lis.Close() }()
 
@@ -32,7 +30,7 @@ func runServer(ctx context.Context, addr string) error {
 
 	conn, err := lis.Accept()
 	if err != nil {
-		return errs.Wrap(err)
+		return err
 	}
 	defer func() { _ = conn.Close() }()
 
@@ -55,17 +53,17 @@ func (server) Method2(stream servicedefs.DRPCService_Method2Stream) error {
 		if errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
-			return errs.Wrap(err)
+			return err
 		}
 		i++
 	}
-	return errs.Wrap(stream.SendAndClose(&servicedefs.Out{Out: i}))
+	return stream.SendAndClose(&servicedefs.Out{Out: i})
 }
 
 func (server) Method3(in *servicedefs.In, stream servicedefs.DRPCService_Method3Stream) error {
 	for ; in.In > 0; in.In-- {
 		if err := stream.Send(&servicedefs.Out{Out: in.In}); err != nil {
-			return errs.Wrap(err)
+			return err
 		}
 	}
 	return nil
@@ -78,13 +76,13 @@ func (server) Method4(stream servicedefs.DRPCService_Method4Stream) error {
 		if errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
-			return errs.Wrap(err)
+			return err
 		}
 		i++
 	}
 	for ; i > 0; i-- {
 		if err := stream.Send(&servicedefs.Out{Out: i}); err != nil {
-			return errs.Wrap(err)
+			return err
 		}
 	}
 	return nil

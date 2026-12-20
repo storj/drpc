@@ -26,7 +26,6 @@ import (
 
 	"github.com/improbable-eng/grpc-web/go/grpcweb"
 	"github.com/zeebo/assert"
-	"github.com/zeebo/errs"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -331,7 +330,7 @@ func (l *listenOne) Accept() (conn net.Conn, err error) {
 		return conn, nil
 	}
 	<-l.done
-	return nil, errs.New("listener closed")
+	return nil, errors.New("listener closed")
 }
 
 type transportConn struct {
@@ -389,7 +388,7 @@ func grpcRead(r io.Reader) ([]byte, bool, error) {
 	if tmp, err := readExactly(r, 5); err != nil {
 		return nil, false, err
 	} else if size := binary.BigEndian.Uint32(tmp[1:5]); size > 4<<20 {
-		return nil, false, errs.New("message too large")
+		return nil, false, errors.New("message too large")
 	} else if data, err := readExactly(r, uint64(size)); errors.Is(err, io.EOF) {
 		return nil, false, io.ErrUnexpectedEOF
 	} else if err != nil {
@@ -409,16 +408,16 @@ func parseTrailers(buf []byte) (http.Header, error) {
 	buf = append(bytes.TrimSpace(buf), "\r\n\r\n"...)
 	body := bufio.NewReader(bytes.NewReader(buf))
 	trailer, err := textproto.NewReader(body).ReadMIMEHeader()
-	return http.Header(trailer), errs.Wrap(err)
+	return http.Header(trailer), err
 }
 
 func handleTrailers(trailers http.Header) error {
 	if status := trailers.Get("Grpc-Status"); status == "" {
-		return errs.New("no returned status")
+		return errors.New("no returned status")
 	} else if s, err := strconv.ParseUint(status, 10, 64); err != nil {
-		return errs.Wrap(err)
+		return err
 	} else if s != 0 {
-		return drpcerr.WithCode(errs.New("%s", trailers.Get("Grpc-Message")), s)
+		return drpcerr.WithCode(errors.New(trailers.Get("Grpc-Message")), s)
 	} else {
 		return nil
 	}
@@ -432,7 +431,7 @@ type webClient struct {
 func (w webClient) Method1(ctx context.Context, in *In) (*Out, error) {
 	buf, err := proto.Marshal(in)
 	if err != nil {
-		return nil, errs.Wrap(err)
+		return nil, err
 	}
 
 	url := w.url + "/service.Service/Method1"
@@ -445,13 +444,13 @@ func (w webClient) Method1(ctx context.Context, in *In) (*Out, error) {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return nil, errs.Wrap(err)
+		return nil, err
 	}
 	req.Header.Set("Content-Type", ct)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, errs.Wrap(err)
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -480,7 +479,7 @@ func (w webClient) Method1(ctx context.Context, in *In) (*Out, error) {
 	switch data, trailer, err := grpcRead(reply); {
 	case errors.Is(err, io.EOF):
 	case err != nil:
-		return nil, errs.Wrap(err)
+		return nil, err
 	case trailer:
 		trailers, err = parseTrailers(data)
 		if err != nil {
@@ -488,16 +487,16 @@ func (w webClient) Method1(ctx context.Context, in *In) (*Out, error) {
 		}
 	default:
 		if err := proto.Unmarshal(data, out); err != nil {
-			return nil, errs.Wrap(err)
+			return nil, err
 		}
 	}
 
 	switch data, trailer, err := grpcRead(reply); {
 	case errors.Is(err, io.EOF):
 	case err != nil:
-		return nil, errs.Wrap(err)
+		return nil, err
 	case !trailer:
-		return nil, errs.New("expected trailers")
+		return nil, errors.New("expected trailers")
 	default:
 		trailers, err = parseTrailers(data)
 		if err != nil {
@@ -514,7 +513,7 @@ func (w webClient) Method1(ctx context.Context, in *In) (*Out, error) {
 func (w webClient) Method3(ctx context.Context, in *In) (ClientMethod3Stream, error) {
 	buf, err := proto.Marshal(in)
 	if err != nil {
-		return nil, errs.Wrap(err)
+		return nil, err
 	}
 
 	url := w.url + "/service.Service/Method3"
@@ -527,13 +526,13 @@ func (w webClient) Method3(ctx context.Context, in *In) (ClientMethod3Stream, er
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return nil, errs.Wrap(err)
+		return nil, err
 	}
 	req.Header.Set("Content-Type", ct)
 
 	resp, err := http.DefaultClient.Do(req) //nolint: bodyclose
 	if err != nil {
-		return nil, errs.Wrap(err)
+		return nil, err
 	}
 
 	var reply io.Reader = resp.Body

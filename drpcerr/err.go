@@ -11,7 +11,9 @@ const (
 	Unimplemented = 12
 )
 
-// Code returns the error code associated with the error or 0 if none is.
+// Code returns the error code associated with the error or 0 if none is. It
+// looks through wrapped errors, including each of the errors joined by
+// errors.Join in order, and returns the first code it finds.
 func Code(err error) uint64 {
 	for range 100 {
 		prev := err
@@ -22,6 +24,16 @@ func Code(err error) uint64 {
 			err = v.Cause()
 		case interface{ Unwrap() error }:
 			err = v.Unwrap()
+		case interface{ Unwrap() []error }:
+			for _, child := range v.Unwrap() {
+				if shallowEqual(child, err) {
+					continue
+				}
+				if code := Code(child); code != 0 {
+					return code
+				}
+			}
+			return 0
 		default:
 			return 0
 		}

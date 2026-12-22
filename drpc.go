@@ -30,7 +30,10 @@ type Transport interface {
 // This exists so that one can use whatever protobuf library/runtime they want.
 type Message any
 
-// Conn represents a client connection to a server.
+// Conn represents a client connection to a server. A Conn may call Err and
+// Value on the context passed to Invoke or NewStream from another goroutine,
+// including after its Done channel is closed, so they must not wait for
+// anything the caller holds.
 type Conn interface {
 	// Close closes the connection.
 	Close() error

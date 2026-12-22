@@ -5,6 +5,8 @@ package drpcpool
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/zeebo/errs"
 
@@ -90,22 +92,35 @@ func (p *poolConn[K, V]) NewStream(ctx context.Context, rpc string, enc drpc.Enc
 		return nil, err
 	}
 
-	// we make this stream wrapper and monitor the stream because we need to replace into the pool
-	// before we close the done channel so that people can reliably reuse connections by waiting on
-	// the stream's done channel before issuing the next rpc.
-	sw := &streamWrapper{
-		Stream: stream,
-		ctx:    streamWrapperContext{Context: ctx},
+	// The wrapper context closes Done only after the connection is back in
+	// the pool, so callers can wait on it before issuing the next rpc. It
+	// takes its values from ctx and holds the stream's cause in a context
+	// that ctx cannot cancel.
+	inner := stream.Context()
+	sw := &streamWrapper{Stream: stream}
+	cause, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	sw.ctx.Context = cause
+	sw.ctx.deadline, sw.ctx.hasDeadline = inner.Deadline()
+	if d, ok := ctx.Deadline(); ok && (!sw.ctx.hasDeadline || d.Before(sw.ctx.deadline)) {
+		sw.ctx.deadline, sw.ctx.hasDeadline = d, true
 	}
-	go p.monitorStream(stream, conn, &sw.ctx.done)
-
+	go func() {
+		<-inner.Done()
+		// The caller's Err and Value may be called after its Done closes;
+		// see drpc.Conn.
+		err, why := inner.Err(), context.Cause(inner)
+		// A stream ended by ctx's deadline reports it.
+		if closed(ctx.Done()) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if c := context.Cause(ctx); why == c || why == context.Canceled { //nolint:err113,errorlint // a plain cancel only
+				err, why = ctx.Err(), c
+			}
+		}
+		sw.ctx.err = err
+		p.pool.Put(p.key, conn)
+		cancel(why)
+		sw.ctx.done.Close()
+	}()
 	return sw, nil
-}
-
-func (p *poolConn[K, V]) monitorStream(stream drpc.Stream, conn V, done *drpcsignal.Chan) {
-	<-stream.Context().Done()
-	p.pool.Put(p.key, conn)
-	done.Close()
 }
 
 type streamWrapper struct {
@@ -116,8 +131,19 @@ type streamWrapper struct {
 func (s *streamWrapper) Context() context.Context { return &s.ctx }
 
 type streamWrapperContext struct {
-	context.Context
-	done drpcsignal.Chan
+	context.Context // values and cause
+	deadline        time.Time
+	hasDeadline     bool
+	done            drpcsignal.Chan
+	err             error // published by closing done
 }
 
-func (s *streamWrapperContext) Done() <-chan struct{} { return s.done.Get() }
+func (s *streamWrapperContext) Deadline() (time.Time, bool) { return s.deadline, s.hasDeadline }
+func (s *streamWrapperContext) Done() <-chan struct{}       { return s.done.Get() }
+
+func (s *streamWrapperContext) Err() error {
+	if !closed(s.Done()) {
+		return nil
+	}
+	return s.err
+}

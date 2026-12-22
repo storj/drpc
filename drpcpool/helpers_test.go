@@ -5,8 +5,14 @@ package drpcpool
 
 import (
 	"context"
+	"io"
+	"testing"
+
+	"github.com/zeebo/assert"
 
 	"storj.io/drpc"
+	"storj.io/drpc/drpcstream"
+	"storj.io/drpc/drpcwire"
 )
 
 type callbackConn struct {
@@ -87,4 +93,25 @@ func useConn(ctx context.Context, pool *Pool[string, Conn], closed chan string, 
 // invoke is a helper to invoke a dummy rpc on the conn.
 func invoke(ctx context.Context, conn Conn) {
 	_ = conn.Invoke(ctx, "", nil, nil, nil)
+}
+
+// pooledStream opens a stream through a new pool whose conn opens streams
+// with open.
+func pooledStream(ctx context.Context, t testing.TB, open func(context.Context) drpc.Stream) drpc.Stream {
+	t.Helper()
+	p := New[string, Conn](Options{})
+	t.Cleanup(func() { _ = p.Close() })
+	c := p.Get(ctx, "key", func(context.Context, string) (Conn, error) {
+		return &callbackConn{NewStreamFn: func(ctx context.Context, _ string, _ drpc.Encoding) (drpc.Stream, error) {
+			return open(ctx), nil
+		}}, nil
+	})
+	st, err := c.NewStream(ctx, "rpc", nil)
+	assert.NoError(t, err)
+	return st
+}
+
+// localStream opens a native stream that discards its writes.
+func localStream(ctx context.Context) drpc.Stream {
+	return drpcstream.New(ctx, 1, drpcwire.NewWriter(io.Discard, 0))
 }

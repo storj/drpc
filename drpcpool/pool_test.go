@@ -5,12 +5,17 @@ package drpcpool
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zeebo/assert"
 
 	"storj.io/drpc"
+	"storj.io/drpc/drpcconn"
 	"storj.io/drpc/drpctest"
 )
 
@@ -527,26 +532,43 @@ func TestPool_MultipleCachedReuse(t *testing.T) {
 }
 
 func TestPool_StreamContext(t *testing.T) {
-	ctx := drpctest.NewTracker(t)
-	defer ctx.Close()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := drpctest.NewTracker(t)
+		defer ctx.Close()
 
-	pool := New[string, Conn](Options{Capacity: 1})
-	uc := new(callbackConn)
-	conn := pool.Get(ctx, "key", func(ctx context.Context, key string) (Conn, error) { return uc, nil })
+		pool := New[string, Conn](Options{Capacity: 1})
+		uc := &callbackConn{NewStreamFn: func(ctx context.Context, _ string, _ drpc.Encoding) (drpc.Stream, error) {
+			return newCallbackStream(ctx), nil
+		}}
+		conn := pool.Get(ctx, "key", func(ctx context.Context, key string) (Conn, error) { return uc, nil })
 
-	type key struct{}
-	stream, err := conn.NewStream(context.WithValue(ctx, key{}, "bar"), "", nil)
-	assert.NoError(t, err)
-	sctx := stream.Context()
+		type key struct{}
+		stream, err := conn.NewStream(context.WithValue(ctx, key{}, "bar"), "", nil)
+		assert.NoError(t, err)
+		sctx := stream.Context()
 
-	assert.Equal(t, sctx.Value(key{}), "bar")
+		assert.Equal(t, sctx.Value(key{}), "bar")
+		deadline, ok := ctx.Deadline()
+		got, hasDeadline := sctx.Deadline()
+		assert.Equal(t, hasDeadline, ok)
+		assert.Equal(t, got, deadline)
+		assert.NoError(t, sctx.Err())
 
-	{ // check that all the methods in the interface are at least callable
-		_ = sctx.Err()
-		_, _ = sctx.Deadline()
-		_ = sctx.Done()
-		_ = sctx.Value(key{})
-	}
+		// The nested manager watches the pooled stream for cancellation.
+		client, server := net.Pipe()
+		defer func() { _ = server.Close() }()
+		nested := drpcconn.New(client)
+		defer func() { _ = nested.Close() }()
+		child, err := nested.NewStream(sctx, "nested", nil)
+		assert.NoError(t, err)
+
+		assert.NoError(t, stream.Close())
+		<-sctx.Done()
+		assert.NoError(t, ctx.Err())
+		assert.Equal(t, sctx.Err(), context.Canceled)
+		<-child.Context().Done()
+		assert.Equal(t, child.Context().Err(), context.Canceled)
+	})
 }
 
 func BenchmarkPool(b *testing.B) {
@@ -571,6 +593,249 @@ func BenchmarkPool(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		invoke(ctx, conn)
+	}
+}
+
+func TestPool_CallerDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		parent, cancel := context.WithTimeout(t.Context(), 0)
+		defer cancel()
+		type key struct{}
+		parent = context.WithValue(parent, key{}, "caller")
+		stream := pooledStream(parent, t, func(context.Context) drpc.Stream { return newCallbackStream(t.Context()) })
+		ctx := stream.Context()
+		deadline, _ := parent.Deadline()
+		got, ok := ctx.Deadline()
+		assert.True(t, ok)
+		assert.Equal(t, got, deadline)
+		assert.Equal(t, ctx.Value(key{}), "caller")
+		assert.Nil(t, context.Cause(ctx))
+		child, stop := context.WithCancel(ctx)
+		defer stop()
+		assert.NoError(t, stream.Close())
+		<-ctx.Done()
+		assert.Equal(t, ctx.Err(), context.DeadlineExceeded)
+		assert.Equal(t, context.Cause(ctx), ctx.Err())
+
+		<-child.Done()
+		assert.Equal(t, child.Err(), context.DeadlineExceeded)
+		assert.Equal(t, context.Cause(child), child.Err())
+	})
+}
+
+// privateCaller hides its values, including its cancellation state.
+type privateCaller struct{ context.Context }
+
+func (privateCaller) Value(any) any { return nil }
+
+// TestPool_StreamCompletion checks the error and cause a pooled stream
+// reports for each way its caller and inner stream can end.
+func TestPool_StreamCompletion(t *testing.T) {
+	cancelCause := func(cause error) func(t *testing.T) (context.Context, func()) {
+		return func(t *testing.T) (context.Context, func()) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			return ctx, func() { cancel(cause) }
+		}
+	}
+	expired := func(t *testing.T) (context.Context, func()) {
+		ctx, cancel := context.WithTimeout(t.Context(), 0)
+		t.Cleanup(cancel)
+		return ctx, func() {}
+	}
+	// independent opens a stream that ignores its caller and ends with cause.
+	independent := func(t *testing.T, cause error) func(context.Context) drpc.Stream {
+		ctx, cancel := context.WithCancelCause(t.Context())
+		if cause != nil {
+			cancel(cause)
+		}
+		return func(context.Context) drpc.Stream {
+			st := newCallbackStream(ctx)
+			st.cancel = func() { cancel(nil) }
+			return st
+		}
+	}
+	wrapped := fmt.Errorf("inner: %w", context.Canceled)
+	for _, tt := range []struct {
+		name   string
+		caller func(t *testing.T) (context.Context, func())
+		open   func(t *testing.T) func(context.Context) drpc.Stream
+		// closeFirst closes the stream and waits for it before canceling.
+		closeFirst bool
+		err, cause error
+	}{
+		{
+			name:   "CallerCause",
+			caller: cancelCause(io.ErrUnexpectedEOF),
+			open: func(*testing.T) func(context.Context) drpc.Stream {
+				return func(ctx context.Context) drpc.Stream { return newCallbackStream(ctx) }
+			},
+			err: context.Canceled, cause: io.ErrUnexpectedEOF,
+		},
+		{
+			name:   "NativeCallerCause",
+			caller: cancelCause(io.ErrClosedPipe),
+			open:   func(*testing.T) func(context.Context) drpc.Stream { return localStream },
+			err:    context.Canceled, cause: io.ErrClosedPipe,
+		},
+		{
+			name:       "NativeCloseBeforeCancel",
+			caller:     cancelCause(io.ErrUnexpectedEOF),
+			open:       func(*testing.T) func(context.Context) drpc.Stream { return localStream },
+			closeFirst: true,
+			err:        context.Canceled, cause: context.Canceled,
+		},
+		{
+			name: "NestedNative",
+			caller: func(t *testing.T) (context.Context, func()) {
+				parent, cancel := context.WithCancelCause(t.Context())
+				outer := pooledStream(parent, t, localStream)
+				return outer.Context(), func() { cancel(io.ErrClosedPipe); _ = outer.Close(); <-outer.Context().Done() }
+			},
+			open: func(*testing.T) func(context.Context) drpc.Stream { return localStream },
+			err:  context.Canceled, cause: io.ErrClosedPipe,
+		},
+		{
+			name:   "DoublePooled",
+			caller: cancelCause(io.ErrClosedPipe),
+			open: func(t *testing.T) func(context.Context) drpc.Stream {
+				return func(ctx context.Context) drpc.Stream { return pooledStream(ctx, t, localStream) }
+			},
+			err: context.Canceled, cause: io.ErrClosedPipe,
+		},
+		{
+			name: "PrivateCancellation",
+			caller: func(t *testing.T) (context.Context, func()) {
+				ctx, cancel := context.WithCancel(t.Context())
+				return privateCaller{ctx}, cancel
+			},
+			open: func(*testing.T) func(context.Context) drpc.Stream { return localStream },
+			err:  context.Canceled, cause: context.Canceled,
+		},
+		{
+			name: "PrivateDeadline",
+			caller: func(t *testing.T) (context.Context, func()) {
+				ctx, cancel := expired(t)
+				return privateCaller{ctx}, cancel
+			},
+			open: func(*testing.T) func(context.Context) drpc.Stream { return localStream },
+			err:  context.DeadlineExceeded, cause: context.DeadlineExceeded,
+		},
+		{
+			name:   "NativeCallerDeadline",
+			caller: expired,
+			open:   func(*testing.T) func(context.Context) drpc.Stream { return localStream },
+			err:    context.DeadlineExceeded, cause: context.DeadlineExceeded,
+		},
+		{
+			name:   "IndependentCancellation",
+			caller: cancelCause(io.ErrUnexpectedEOF),
+			open:   func(t *testing.T) func(context.Context) drpc.Stream { return independent(t, io.ErrClosedPipe) },
+			err:    context.Canceled, cause: io.ErrClosedPipe,
+		},
+		{
+			name:   "IndependentClose",
+			caller: cancelCause(io.ErrClosedPipe),
+			open:   func(t *testing.T) func(context.Context) drpc.Stream { return independent(t, nil) },
+			err:    context.Canceled, cause: context.Canceled,
+		},
+		{
+			name: "StreamDeadline",
+			caller: func(t *testing.T) (context.Context, func()) {
+				return t.Context(), func() {}
+			},
+			open: func(t *testing.T) func(context.Context) drpc.Stream {
+				inner, _ := expired(t)
+				return func(context.Context) drpc.Stream { return newCallbackStream(inner) }
+			},
+			err: context.DeadlineExceeded, cause: context.DeadlineExceeded,
+		},
+		{
+			name:   "IndependentCauseWithCallerDeadline",
+			caller: expired,
+			open:   func(t *testing.T) func(context.Context) drpc.Stream { return independent(t, wrapped) },
+			err:    context.Canceled, cause: wrapped,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				caller, cancel := tt.caller(t)
+				st := pooledStream(caller, t, tt.open(t))
+				if tt.closeFirst {
+					_ = st.Close()
+					<-st.Context().Done()
+					cancel()
+				} else {
+					cancel()
+					_ = st.Close()
+				}
+				<-st.Context().Done()
+				assert.Equal(t, st.Context().Err(), tt.err)
+				assert.Equal(t, context.Cause(st.Context()), tt.cause)
+			})
+		})
+	}
+}
+
+type countingContext struct {
+	context.Context
+	values, deadlines int
+}
+
+func (c *countingContext) Value(key any) any {
+	c.values++
+	return c.Context.Value(key)
+}
+
+func (c *countingContext) Deadline() (time.Time, bool) {
+	c.deadlines++
+	return c.Context.Deadline()
+}
+
+func TestPool_NestedStreamContexts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		root := &countingContext{Context: t.Context()}
+		var ctx context.Context = root
+		var streams []drpc.Stream
+		for range 12 {
+			st := pooledStream(ctx, t, localStream)
+			streams = append(streams, st)
+			ctx = st.Context()
+		}
+		root.values, root.deadlines = 0, 0
+		assert.Nil(t, ctx.Value(struct{}{}))
+		_, _ = ctx.Deadline()
+		// Each level forwards the lookup once instead of searching both of
+		// its parents.
+		assert.That(t, root.values <= 1)
+		assert.That(t, root.deadlines <= 1)
+		for _, st := range streams {
+			assert.NoError(t, st.Close())
+		}
+		synctest.Wait()
+	})
+}
+
+func BenchmarkPool_NewStream(b *testing.B) {
+	pool := New[string, Conn](Options{})
+	defer func() { _ = pool.Close() }()
+	uc := &callbackConn{NewStreamFn: func(ctx context.Context, _ string, _ drpc.Encoding) (drpc.Stream, error) {
+		return localStream(ctx), nil
+	}}
+	conn := pool.Get(b.Context(), "key", func(context.Context, string) (Conn, error) { return uc, nil })
+	ctx, cancel := context.WithCancel(b.Context())
+	defer cancel()
+	for name, ctx := range map[string]context.Context{"Background": context.Background(), "Cancelable": ctx} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				st, err := conn.NewStream(ctx, "rpc", nil)
+				if err != nil {
+					b.Fatal(err)
+				}
+				_ = st.Close()
+				<-st.Context().Done()
+			}
+		})
 	}
 }
 

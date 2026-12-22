@@ -28,6 +28,42 @@ func (testEncoding) Unmarshal(buf []byte, msg drpc.Message) error {
 	return nil
 }
 
+type borrowedEncoding struct{ testEncoding }
+
+func (borrowedEncoding) MarshalAppend(_ []byte, msg drpc.Message) ([]byte, error) {
+	return msg.([]byte), nil
+}
+
+func TestConn_InvokePreservesInput(t *testing.T) {
+	pc, ps := net.Pipe()
+	defer func() { _ = ps.Close() }()
+	conn := New(pc)
+	defer func() { _ = conn.Close() }()
+	go func() {
+		rd, wr := drpcwire.NewReader(ps), drpcwire.NewWriter(ps, 0)
+		for {
+			pkt, err := rd.ReadPacket()
+			if err != nil {
+				return
+			}
+			if pkt.Kind == drpcwire.KindCloseSend {
+				_ = wr.WritePacket(drpcwire.Packet{
+					ID:   drpcwire.ID{Stream: pkt.ID.Stream, Message: 1},
+					Kind: drpcwire.KindMessage, Data: []byte("ok"),
+				})
+				_ = wr.Flush()
+			}
+		}
+	}()
+
+	msg := []byte("bodytail")
+	in, out := "next", ""
+	assert.NoError(t, conn.Invoke(t.Context(), "rpc", borrowedEncoding{}, msg[:4], &out))
+	assert.Nil(t, conn.wbuf)
+	assert.NoError(t, conn.Invoke(t.Context(), "rpc", testEncoding{}, &in, &out))
+	assert.Equal(t, string(msg), "bodytail")
+}
+
 func TestConn_InvokeFlushesSendClose(t *testing.T) {
 	ctx := drpctest.NewTracker(t)
 	defer ctx.Close()

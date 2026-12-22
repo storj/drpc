@@ -18,6 +18,7 @@ import (
 	"storj.io/drpc/drpcstats"
 	"storj.io/drpc/drpcstream"
 	"storj.io/drpc/drpcwire"
+	"storj.io/drpc/internal/drpcbuf"
 	"storj.io/drpc/internal/drpcopts"
 )
 
@@ -125,12 +126,16 @@ func (c *Conn) Invoke(ctx context.Context, rpc string, enc drpc.Encoding, in, ou
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.wbuf, err = drpcenc.MarshalAppend(in, enc, c.wbuf[:0])
+	data, err := drpcenc.MarshalAppend(in, enc, c.wbuf[:0])
 	if err != nil {
 		return err
 	}
+	// data may alias in. Only reuse our own storage on the next call.
+	if drpcbuf.Reusable(in, data, 0) {
+		c.wbuf = data[:0]
+	}
 
-	if err := c.doInvoke(stream, enc, rpc, c.wbuf, metadata, out); err != nil {
+	if err := c.doInvoke(stream, enc, rpc, data, metadata, out); err != nil {
 		return err
 	}
 	return nil

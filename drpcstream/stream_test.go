@@ -496,6 +496,41 @@ func TestStream_Invoked(t *testing.T) {
 	}
 }
 
+func TestStream_CheckFinished(t *testing.T) {
+	t.Run("Signaling", func(t *testing.T) {
+		st := New(t.Context(), 0, drpcwire.NewWriter(io.Discard, 0))
+		st.sigs.term.Set(context.Canceled)
+		// Pause the first finisher between claiming the context and closing Done.
+		assert.That(t, st.ctxHold.CompareAndSwap(ctxFinish, ctxFinishing))
+		st.checkFinished()
+		assert.That(t, !st.IsFinished())
+	})
+
+	t.Run("Held", func(t *testing.T) {
+		st := New(t.Context(), 0, drpcwire.NewWriter(io.Discard, 0))
+		assert.That(t, st.HoldContext())
+		st.Cancel(nil)
+		assert.That(t, st.IsFinished())
+		assert.NoError(t, st.Context().Err())
+		st.ReleaseContext()
+		assert.Equal(t, st.Context().Err(), context.Canceled)
+	})
+
+	// Releasing a held context before the stream finishes must not keep
+	// the stream from finishing.
+	t.Run("ReleasedEarly", func(t *testing.T) {
+		st := New(t.Context(), 1, drpcwire.NewWriter(io.Discard, 0))
+		assert.That(t, st.HoldContext())
+		st.ReleaseContext()
+		st.Cancel(nil)
+		select {
+		case <-st.Finished():
+		default:
+			t.Fatal("stream did not finish")
+		}
+	})
+}
+
 func TestStream_TryCancel(t *testing.T) {
 	ctx := drpctest.NewTracker(t)
 	defer ctx.Close()

@@ -61,7 +61,8 @@ type Stream struct {
 
 	mu inspectMutex // protects state transitions
 	// ctxHold says who makes the stream context done: ctxFinish when the
-	// stream finishes, ctxHeld once HoldContext succeeded, ctxDone after.
+	// stream finishes, ctxHeld once HoldContext succeeded, ctxFinishing while
+	// checkFinished closes Done, ctxDone after.
 	ctxHold atomic.Uint32
 
 	sigs struct {
@@ -80,6 +81,7 @@ var _ drpc.Stream = (*Stream)(nil)
 const (
 	ctxFinish = iota
 	ctxHeld
+	ctxFinishing
 	ctxDone
 )
 
@@ -303,8 +305,12 @@ func (s *Stream) checkFinished() {
 		// make the context done before the stream is seen as finished, so
 		// that HoldContext never succeeds on a finished stream: a cancel
 		// holding it would close the transport of a stream that finished.
-		if s.ctxHold.CompareAndSwap(ctxFinish, ctxDone) {
+		if s.ctxHold.CompareAndSwap(ctxFinish, ctxFinishing) {
 			s.ctx.sig.Set(context.Canceled)
+			s.ctxHold.Store(ctxDone)
+		} else if s.ctxHold.Load() == ctxFinishing {
+			// The winner is still closing Done. Let it publish fin.
+			return
 		}
 		if s.sigs.fin.Set(nil) {
 			// A send that starts now sees term and leaves the slot alone.

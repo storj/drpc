@@ -35,15 +35,21 @@ type Options struct {
 
 // Conn is a drpc client connection.
 type Conn struct {
-	tr   drpc.Transport
-	man  *drpcmanager.Manager
-	mu   sync.Mutex
-	wbuf []byte
+	tr     drpc.Transport
+	man    *drpcmanager.Manager
+	mu     sync.Mutex
+	wbuf   []byte
+	mbuf   []byte // encoded metadata for Invoke
+	maxBuf int    // largest wbuf to retain; 0 is unlimited
 
 	stats map[string]*drpcstats.Stats
 }
 
 var _ drpc.Conn = (*Conn)(nil)
+
+// maxMetadataBuf limits how much metadata storage Invoke retains between
+// calls.
+const maxMetadataBuf = 4 << 10
 
 // New returns a conn that uses the transport for reads and writes.
 func New(tr drpc.Transport) *Conn { return NewWithOptions(tr, Options{}) }
@@ -52,7 +58,8 @@ func New(tr drpc.Transport) *Conn { return NewWithOptions(tr, Options{}) }
 // The Options control details of how the conn operates.
 func NewWithOptions(tr drpc.Transport, opts Options) *Conn {
 	c := &Conn{
-		tr: tr,
+		tr:     tr,
+		maxBuf: opts.Manager.Stream.MaximumBufferSize,
 	}
 
 	if opts.CollectStats {
@@ -107,35 +114,40 @@ func (c *Conn) Close() (err error) { return c.man.Close() }
 // Invoke issues the rpc on the transport serializing in, waits for a response, and
 // deserializes it into out. Only one Invoke or Stream may be open at a time.
 func (c *Conn) Invoke(ctx context.Context, rpc string, enc drpc.Encoding, in, out drpc.Message) (err error) {
-	var metadata []byte
-	if md, ok := drpcmetadata.Get(ctx); ok {
-		metadata, err = drpcmetadata.Encode(metadata, md)
-		if err != nil {
-			return err
-		}
-	}
-
 	stream, err := c.man.NewClientStream(ctx, rpc)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errs.Combine(err, stream.Close()) }()
 
-	// we have to protect c.wbuf here even though the manager only allows one
-	// stream at a time because the stream may async close allowing another
-	// concurrent call to Invoke to proceed.
+	md, hasMetadata := drpcmetadata.Get(ctx)
+
+	// A stream can close asynchronously and let the next Invoke start while
+	// this call still uses both buffers.
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	var metadata []byte
+	if hasMetadata {
+		metadata, err = drpcmetadata.Encode(c.mbuf[:0], md)
+		if err != nil {
+			return err
+		}
+		// Avoid retaining a large buffer for the life of the connection.
+		if cap(metadata) <= maxMetadataBuf {
+			c.mbuf = metadata
+		}
+	}
 
 	data, err := drpcenc.MarshalAppend(in, enc, c.wbuf[:0])
 	if err != nil {
 		return err
 	}
+
 	// data may alias in. Only reuse our own storage on the next call.
-	if drpcbuf.Reusable(in, data, 0) {
+	if drpcbuf.Reusable(in, data, c.maxBuf) {
 		c.wbuf = data[:0]
 	}
-
 	if err := c.doInvoke(stream, enc, rpc, data, metadata, out); err != nil {
 		return err
 	}
@@ -157,12 +169,7 @@ func (c *Conn) doInvoke(stream *drpcstream.Stream, enc drpc.Encoding, rpc string
 }
 
 func (c *Conn) doInvokeSend(stream *drpcstream.Stream, rpc string, data []byte, metadata []byte) (err error) {
-	if len(metadata) > 0 {
-		if err := stream.RawWrite(drpcwire.KindInvokeMetadata, metadata); err != nil {
-			return err
-		}
-	}
-	if err := stream.RawWrite(drpcwire.KindInvoke, stringBytes(rpc)); err != nil {
+	if err := writeInvoke(stream, rpc, metadata); err != nil {
 		return err
 	}
 	if err := stream.RawWrite(drpcwire.KindMessage, data); err != nil {
@@ -187,23 +194,20 @@ func (c *Conn) NewStream(ctx context.Context, rpc string, enc drpc.Encoding) (_ 
 		return nil, err
 	}
 
-	if err := c.doNewStream(stream, rpc, metadata); err != nil {
+	if err := writeInvoke(stream, rpc, metadata); err != nil {
 		return nil, errs.Combine(err, stream.Close())
 	}
 
 	return stream, nil
 }
 
-func (c *Conn) doNewStream(stream *drpcstream.Stream, rpc string, metadata []byte) error {
+func writeInvoke(stream *drpcstream.Stream, rpc string, metadata []byte) error {
 	if len(metadata) > 0 {
 		if err := stream.RawWrite(drpcwire.KindInvokeMetadata, metadata); err != nil {
 			return err
 		}
 	}
-	if err := stream.RawWrite(drpcwire.KindInvoke, stringBytes(rpc)); err != nil {
-		return err
-	}
-	return nil
+	return stream.RawWrite(drpcwire.KindInvoke, stringBytes(rpc))
 }
 
 // stringBytes gives the writer a read-only view of s. Converting with

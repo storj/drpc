@@ -17,6 +17,12 @@ func encodedStringSize(x string) uint64 {
 	return 1 + varintSize(uint64(len(x))) + uint64(len(x))
 }
 
+// entrySize returns how many bytes appendEntry appends.
+func entrySize(key, value string) uint64 {
+	n := encodedStringSize(key) + encodedStringSize(value)
+	return 1 + varintSize(n) + n
+}
+
 func appendEntry(buf []byte, key, value string) []byte {
 	buf = append(buf, 10) // 1<<3 | 2
 	buf = drpcwire.AppendVarint(buf, encodedStringSize(key)+encodedStringSize(value))

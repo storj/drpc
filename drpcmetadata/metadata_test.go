@@ -160,3 +160,46 @@ func TestMetadataFormatting(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeDistinctKeys(t *testing.T) {
+	md := make(map[string]string)
+	for i := range 4096 {
+		md[strconv.Itoa(i)] = "value"
+	}
+	buf, err := Encode(nil, md)
+	assert.NoError(t, err)
+	got, err := Decode(buf)
+	assert.NoError(t, err)
+	assert.DeepEqual(t, got, md)
+}
+
+func BenchmarkDecodeDistinctKeys(b *testing.B) {
+	for _, n := range []int{32, 4096} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			var inputs [128][]byte
+			for i := range inputs {
+				md := make(map[string]string, n)
+				for k := range n {
+					md[fmt.Sprintf("key-%d-%d", i, k)] = "value"
+				}
+				var err error
+				inputs[i], err = Encode(nil, md)
+				assert.NoError(b, err)
+			}
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				_, err := Decode(inputs[i%len(inputs)])
+				assert.NoError(b, err)
+				i++
+			}
+		})
+	}
+}
+
+// String shows the parent chain without the metadata.
+func TestContextString(t *testing.T) {
+	ctx := Add(context.Background(), "secret", "value")
+	assert.Equal(t, fmt.Sprint(ctx), "context.Background.WithMetadata")
+	assert.Equal(t, fmt.Sprintf("%#v", ctx), "context.Background.WithMetadata")
+}

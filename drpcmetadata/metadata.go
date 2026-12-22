@@ -5,7 +5,9 @@ package drpcmetadata
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/zeebo/errs"
 )
@@ -25,6 +27,13 @@ func AddPairs(ctx context.Context, metadata map[string]string) context.Context {
 
 // Encode generates byte form of the metadata and appends it onto the passed in buffer.
 func Encode(buf []byte, metadata map[string]string) ([]byte, error) {
+	// Size first so buf grows at most once.
+	size := 0
+	for key, value := range metadata {
+		size += int(entrySize(key, value))
+	}
+	buf = slices.Grow(buf, size)
+
 	for key, value := range metadata {
 		buf = appendEntry(buf, key, value)
 	}
@@ -61,8 +70,14 @@ type metadataContext struct {
 	metadata map[string]string
 }
 
-// Keep metadata out of logs, including Go-syntax formatting.
-func (ctx *metadataContext) String() string   { return "drpcmetadata.Context" }
+// Keep metadata out of logs, including Go-syntax formatting, but show the
+// parent chain as the context package does.
+func (ctx *metadataContext) String() string {
+	if s, ok := ctx.Context.(fmt.Stringer); ok {
+		return s.String() + ".WithMetadata"
+	}
+	return fmt.Sprintf("%T.WithMetadata", ctx.Context)
+}
 func (ctx *metadataContext) GoString() string { return ctx.String() }
 
 func (ctx *metadataContext) Value(key any) any {

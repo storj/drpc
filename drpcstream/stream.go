@@ -226,8 +226,7 @@ func (s *Stream) SetManualFlush(mf bool) { s.opts.ManualFlush = mf }
 
 // HandlePacket advances the stream state machine by inspecting the packet. It
 // returns any major errors that should terminate the transport the stream is
-// operating on as well as a boolean indicating if the stream expects more
-// packets.
+// operating on.
 func (s *Stream) HandlePacket(pkt drpcwire.Packet) (err error) {
 	if pkt.ID.Stream != s.id.Stream {
 		return nil

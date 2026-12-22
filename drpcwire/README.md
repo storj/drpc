@@ -71,7 +71,8 @@ type BuffersWriter interface {
 
 BuffersWriter can write a frame header and payload in one call. WriteBuffers may
 advance or replace the slice descriptors in bufs. It must leave the bytes
-unchanged and retain no references after returning.
+unchanged and retain no references after returning. It exists for drpcmanager
+and may change.
 
 #### type Frame
 
@@ -302,6 +303,7 @@ it to the io.Writer.
 func NewWriterWithBuffers(w BuffersWriter, size int) *Writer
 ```
 NewWriterWithBuffers is like NewWriter but uses WriteBuffers for large frames.
+It exists for drpcmanager and may change.
 
 #### func (*Writer) Empty
 

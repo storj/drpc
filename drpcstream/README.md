@@ -113,7 +113,7 @@ func (s *Stream) HandlePacket(pkt drpcwire.Packet) (err error)
 ```
 HandlePacket advances the stream state machine by inspecting the packet. It
 returns any major errors that should terminate the transport the stream is
-operating on as well as a boolean indicating if the stream expects more packets.
+operating on.
 
 #### func (*Stream) HoldContext
 

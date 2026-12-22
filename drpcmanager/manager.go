@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unique"
@@ -127,6 +128,7 @@ type Manager struct {
 	taken   chan struct{}   // NewServerStream took an invoke
 	sfin    chan struct{}   // shared signal for stream finished
 	streams chan streamInfo // channel to signal that a stream should start
+	client  atomic.Bool     // set by NewClientStream; the peer must not invoke
 
 	sigs struct {
 		term   drpcsignal.Signal // set when the manager should start terminating
@@ -354,6 +356,10 @@ func (m *Manager) manageReader() {
 		// if any invoke sequence is being sent, close any old unterminated
 		// stream and forward it to be handled.
 		case pkt.Kind == drpcwire.KindInvoke || pkt.Kind == drpcwire.KindInvokeMetadata:
+			if m.client.Load() {
+				m.terminate(managerClosed.Wrap(drpc.ProtocolError.New("invoke sent to a client")))
+				return
+			}
 			if curr != nil && !curr.IsTerminated() {
 				curr.Cancel(context.Canceled)
 			}
@@ -694,6 +700,7 @@ func (m *Manager) Close() error {
 
 // NewClientStream starts a stream on the managed transport for use by a client.
 func (m *Manager) NewClientStream(ctx context.Context, rpc string) (stream *drpcstream.Stream, err error) {
+	m.client.Store(true)
 	if err := m.acquireSemaphore(ctx); err != nil {
 		return nil, err
 	}
